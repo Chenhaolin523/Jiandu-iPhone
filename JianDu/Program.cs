@@ -44,6 +44,9 @@ public class ReaderScene : UIWindowSceneDelegate
                 p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
         }
         Window.MakeKeyAndVisible();
+#if READBOX_PREVIEW
+        if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review")) Preview.Run(Window);
+#endif
     }
 }
 

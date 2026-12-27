@@ -8,6 +8,7 @@
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <Nullable>enable</Nullable>
+    <DefineConstants Condition="'$(LayoutReview)' == 'true'">$(DefineConstants);READBOX_PREVIEW</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>

@@ -5,6 +5,17 @@ using UniformTypeIdentifiers;
 static class UI
 {
     public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
+    public static bool Large => BodyFont.PointSize >= 26;
+    public static void Layout(UITableView table)
+    {
+        table.RowHeight=UITableView.AutomaticDimension;
+        table.EstimatedRowHeight=Large?132:72;
+        table.SectionHeaderHeight=UITableView.AutomaticDimension;
+        table.EstimatedSectionHeaderHeight=48;
+        table.InsetsContentViewsToSafeArea=true;
+        table.CellLayoutMarginsFollowReadableWidth=true;
+        table.ContentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentBehavior.Always;
+    }
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
     public static void Say(string text) => UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
     public static void Push(this UIViewController owner,UIViewController next)
@@ -57,13 +68,17 @@ static class UI
         content.Text=title;
         content.TextProperties.Font=BodyFont;
         content.TextProperties.NumberOfLines=0;
+        content.TextProperties.LineBreakMode=UILineBreakMode.WordWrap;
         content.TextProperties.AdjustsFontForContentSizeCategory=true;
         content.SecondaryText=detail;
         content.SecondaryTextProperties.Font=UIFont.PreferredSubheadline ?? BodyFont;
         content.SecondaryTextProperties.NumberOfLines=0;
+        content.SecondaryTextProperties.LineBreakMode=UILineBreakMode.WordWrap;
+        content.TextToSecondaryTextVerticalPadding=Large?10:5;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
         content.SecondaryTextProperties.Color=UIColor.Label;
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,16,14,16);
+        int inset=Large?10:16;
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(15,inset,15,inset);
         return content;
     }
 }
@@ -74,6 +89,9 @@ class Page : UITableViewController
     readonly List<Item> items=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
+    NSObject? fontObserver;
+    (string Name,string? Detail,int Index)? returnTarget;
+    public bool HasRows => items.Count>0;
     public Page(string title,Action<Page> contents) : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
@@ -87,11 +105,30 @@ class Page : UITableViewController
     {
         base.ViewWillAppear(animated);
         NavigationController?.SetToolbarHidden(true,false);
+        UI.Layout(TableView);
+        fontObserver?.Dispose();
+        fontObserver=UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>{
+            var first=TableView.IndexPathsForVisibleRows?.FirstOrDefault()?.Row;
+            UI.Layout(TableView);
+            TableView.ReloadData();
+            if(first is int i && i<items.Count) TableView.ScrollToRow(NSIndexPath.FromRowSection(i,0),UITableViewScrollPosition.Top,false);
+        });
         Refresh();
+    }
+    public override void ViewDidAppear(bool animated)
+    {
+        base.ViewDidAppear(animated);
+        if (returnTarget is { } previous && UIAccessibility.IsVoiceOverRunning && items.Count!=0) {
+            int index=items.FindIndex(i=>i.Name==previous.Name && i.Detail==previous.Detail);
+            if (index<0) index=items.FindIndex(i=>i.Name==previous.Name);
+            UI.Focus(TableView,index<0 ? Math.Min(previous.Index,items.Count-1) : index);
+        }
+        returnTarget=null;
     }
     public override void ViewDidDisappear(bool animated)
     {
         base.ViewDidDisappear(animated);
+        fontObserver?.Dispose();fontObserver=null;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
     public void Refresh()
@@ -109,7 +146,7 @@ class Page : UITableViewController
         var cell=table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice");
         var content=UI.Text(item.Name,item.Detail);
         if (item.Heading) content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
-        if (item.Cover is {Length:>0} cover && UI.BodyFont.PointSize < 26) {
+        if (item.Cover is {Length:>0} cover && !UI.Large && table.Bounds.Width>=360) {
             using var data = NSData.FromArray(cover);
             content.Image=UIImage.LoadFromData(data);
             content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(48,64);
@@ -118,6 +155,7 @@ class Page : UITableViewController
         cell.Accessory=item.Selected? UITableViewCellAccessory.Checkmark : UITableViewCellAccessory.None;
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;
+        cell.AccessibilityIdentifier=$"menu.{Title}.{path.Row}";
         cell.AccessibilityLabel=item.Name;
         cell.AccessibilityValue=item.Detail;
         cell.AccessibilityTraits=(item.Heading ? UIAccessibilityTrait.Header : item.Run == null ?
@@ -127,6 +165,8 @@ class Page : UITableViewController
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,false);
+        if (path.Row>=items.Count || items[path.Row].Run==null) return;
+        returnTarget=(items[path.Row].Name,items[path.Row].Detail,path.Row);
         try { items[path.Row].Run?.Invoke(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
     public async void Work(string status,Func<CancellationToken,Task> action)
@@ -143,9 +183,9 @@ class Page : UITableViewController
         catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
         finally { busy=null; NavigationItem.RightBarButtonItem=old; NavigationItem.Prompt=null; }
     }
-    public void Pick(bool books,Func<string,CancellationToken,Task> selected,bool backup=false)
+    public void Pick(bool books,Func<string,CancellationToken,Task> selected,bool backup=false,bool sources=false)
     {
-        UTType[] types=backup?[UTTypes.Zip]:books?[UTTypes.PlainText,UTTypes.Epub]:[UTTypes.Json,UTTypes.PlainText];
+        UTType[] types=sources?[UTTypes.Json,UTTypes.PlainText,UTTypes.Zip]:backup?[UTTypes.Zip]:books?[UTTypes.PlainText,UTTypes.Epub]:[UTTypes.Json,UTTypes.PlainText];
         var picker=new UIDocumentPickerViewController(types,true);
         picker.DidPickDocumentAtUrls+=(_,args)=> {
             if (args.Urls.FirstOrDefault()?.Path is not string path) return;

@@ -22,9 +22,47 @@ class Reader : UITableViewController
     NSTimer? sleep;
     int chapter,row;
     long started;
-    bool active,paused;
+    bool active,paused,compact;
+    bool reflowing;
+    double priorWidth;
+    readonly UIBarButtonItem previous,next,more;
+    UIAccessibilityCustomRotor? bookmarkRotor;
     string[] Lines=>book.Chapters[chapter].Paragraphs;
-    bool Paged=>Screens.Option("mode",2)==1;
+    bool Paged=>Screens.Option("mode",2)==1 && !UI.Large && !UIAccessibility.IsSwitchControlRunning;
+    void Arrange()
+    {
+        double width=TableView.Bounds.Width-TableView.SafeAreaInsets.Left-TableView.SafeAreaInsets.Right;
+        bool reduce=UI.Large || width<365;
+        if(ToolbarItems is {Length:>0} && compact==reduce) return;
+        compact=reduce;
+        UIBarButtonItem Gap()=>new(UIBarButtonSystemItem.FlexibleSpace);
+        ToolbarItems=compact?[Gap(),play,Gap(),more,Gap()]:[previous,Gap(),play,Gap(),next,Gap(),more];
+    }
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        double width=TableView.Bounds.Width;
+        if(width<=0 || width==priorWidth) return;
+        bool rotated=priorWidth>0;
+        priorWidth=width;
+        Arrange();
+        if(rotated && active) Reflow();
+    }
+    void Reflow()
+    {
+        if(reflowing) return;
+        reflowing=true;
+        BeginInvokeOnMainThread(()=>{
+            try {
+                if(!active) return;
+                UI.Layout(TableView);
+                Arrange();
+                TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
+                TableView.ReloadData();
+                Reveal(current==null);
+            } finally {reflowing=false;}
+        });
+    }
 
     public Reader(Book book,int chapter,int row) : base(UITableViewStyle.Plain)
     {
@@ -42,10 +80,12 @@ class Reader : UITableViewController
         play=new("朗读",UIBarButtonItemStyle.Plain,(_,_)=>Toggle());
         NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,Choose)));
         NavigationItem.BackButtonTitle="正文";
-        ToolbarItems=[new("上章",UIBarButtonItemStyle.Plain,(_,_)=>Change(chapter-1,0)),
-            new(UIBarButtonSystemItem.FlexibleSpace),play,new(UIBarButtonSystemItem.FlexibleSpace),
-            new("下章",UIBarButtonItemStyle.Plain,(_,_)=>Change(chapter+1,0)),
-            new(UIBarButtonSystemItem.FlexibleSpace),new("更多",UIBarButtonItemStyle.Plain,(_,_)=>Menu())];
+        previous=new("上一章",UIBarButtonItemStyle.Plain,(_,_)=>Change(chapter-1,0));
+        next=new("下一章",UIBarButtonItemStyle.Plain,(_,_)=>Change(chapter+1,0));
+        more=new("更多",UIBarButtonItemStyle.Plain,(_,_)=>Menu());
+        more.AccessibilityHint="章节导航、书签、阅读和听书设置";
+        play.AccessibilityIdentifier="reader.speech";
+        more.AccessibilityIdentifier="reader.more";
     }
     void Choose(Page p,int c,int r)
     {
@@ -63,7 +103,22 @@ class Reader : UITableViewController
         NavigationController?.SetToolbarHidden(false,false);
         OverrideUserInterfaceStyle=Screens.Option("paper",3) switch {1=>UIUserInterfaceStyle.Light,2=>UIUserInterfaceStyle.Dark,_=>UIUserInterfaceStyle.Unspecified};
         TableView.SeparatorStyle=UITableViewCellSeparatorStyle.None;
-        TableView.EstimatedRowHeight=92;
+        UI.Layout(TableView);
+        TableView.AccessibilityIdentifier="reader.paragraphs";
+        Arrange();
+        bookmarkRotor ??= new UIAccessibilityCustomRotor("本章书签",predicate=>{
+            int origin=row;
+            if(predicate.CurrentItem?.TargetElement is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} at) origin=at.Row;
+            int i=predicate.SearchDirection==UIAccessibilityCustomRotorDirection.Next
+                ?marked.Where(n=>n>origin).DefaultIfEmpty(-1).Min()
+                :marked.Where(n=>n<origin).DefaultIfEmpty(-1).Max();
+            if(i<0 || i>=Lines.Length) return null;
+            var path=NSIndexPath.FromRowSection(i,0);
+            TableView.ScrollToRow(path,UITableViewScrollPosition.Top,false);
+            TableView.LayoutIfNeeded();
+            return TableView.CellAt(path) is {} target ? new UIAccessibilityCustomRotorItemResult(target,null) : null;
+        });
+        TableView.SetAccessibilityCustomRotors([bookmarkRotor]);
         TableView.RowHeight=UITableView.AutomaticDimension;
         TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
         UpdatePage();
@@ -71,8 +126,8 @@ class Reader : UITableViewController
     void UpdatePage()
     {
         Title=book.Chapters[chapter].Title;
-        ToolbarItems![0].Enabled=chapter>0;
-        ToolbarItems![4].Enabled=chapter+1<book.Chapters.Length;
+        previous.Enabled=chapter>0;
+        next.Enabled=chapter+1<book.Chapters.Length;
         marked.Clear();
         foreach(var m in Db.Marks(book.Id).Where(m=>m.Chapter==chapter)) marked.Add(m.Row);
         TableView.ReloadData();
@@ -90,11 +145,13 @@ class Reader : UITableViewController
         Save(row,true);
         Reveal(true);
         var nc=NSNotificationCenter.DefaultCenter;
+        observers.Add(UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>Reflow()));
+        observers.Add(nc.AddObserver(UIView.SwitchControlStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>{
             TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
         }));
         observers.Add(nc.AddObserver(UIView.ElementFocusedNotification,n=>{
-            if (current==null && n.UserInfo?[UIView.FocusedElementKey] is UITableViewCell cell &&
+            if (!reflowing && current==null && n.UserInfo?[UIView.FocusedElementKey] is UITableViewCell cell &&
                 TableView.IndexPathForCell(cell) is { } index) Save(index.Row);
         }));
         observers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=> {
@@ -149,9 +206,10 @@ class Reader : UITableViewController
         };
         cell.ContentConfiguration=content;
         cell.IsAccessibilityElement=true;
-        cell.AccessibilityTraits=UIAccessibilityTrait.StaticText | UIAccessibilityTrait.Button;
+        cell.AccessibilityIdentifier=$"reader.chapter.{chapter}.paragraph.{n}";
+        cell.AccessibilityTraits=UIAccessibilityTrait.Button;
         cell.AccessibilityLabel=Lines[n];
-        cell.AccessibilityHint="打开本段的朗读和书签操作";
+        cell.AccessibilityHint="朗读或加书签";
         Configure(cell,n);
         return cell;
     }
@@ -164,6 +222,7 @@ class Reader : UITableViewController
         var actions=new List<UIAccessibilityCustomAction> {
             Do(saved?"删除书签":"添加书签",()=>Bookmark(n)),
             Do("从本段朗读",()=>Start(n)),
+            Do("查看阅读位置",()=>UI.Say($"第 {chapter+1} 章，共 {book.Chapters.Length} 章。第 {n+1} 段，共 {Lines.Length} 段")),
             Do("打开目录",()=>this.Push(Screens.Contents(book,Choose)))
         };
         if(chapter+1<book.Chapters.Length) actions.Add(Do("下一章",()=>Change(chapter+1,0)));
@@ -198,6 +257,14 @@ class Reader : UITableViewController
         int selected=row;
         var alert=UIAlertController.Create("阅读操作",$"第 {chapter+1} 章，共 {book.Chapters.Length} 章。第 {row+1} 段。",UIAlertControllerStyle.Alert);
         void Add(string title,Action run)=>alert.AddAction(UIAlertAction.Create(title,UIAlertActionStyle.Default,_=>BeginInvokeOnMainThread(run)));
+        if(chapter>0) Add("上一章",()=>Change(chapter-1,0));
+        if(chapter+1<book.Chapters.Length) Add("下一章",()=>Change(chapter+1,0));
+        Add("跳到指定段落",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
+            if(!int.TryParse(text,out int target) || target<1 || target>Lines.Length) {
+                this.Notice("段落编号超出范围",$"可输入 1 到 {Lines.Length}"); return;
+            }
+            Stop(); Save(target-1);Reveal(true);
+        }));
         Add("查看书签",()=>this.Push(Screens.Marks(book,Choose)));
         Add(marked.Contains(selected)?"删除当前书签":"添加当前书签",()=>Bookmark(selected));
         Add("阅读与听书设置",()=>this.Push(Screens.Preferences()));
@@ -223,6 +290,16 @@ class Reader : UITableViewController
             if(active && !task.IsCancellationRequested) this.Notice("未能切换章节",ex.Message);
         } finally { loading=null;NavigationItem.Prompt=null; }
     }
+    public override UIKeyCommand[] KeyCommands => [
+        UIKeyCommand.Create(new NSString("b"),UIKeyModifierFlags.Command,new ObjCRuntime.Selector("readBoxBookmark:")),
+        UIKeyCommand.Create(new NSString("r"),UIKeyModifierFlags.Command,new ObjCRuntime.Selector("readBoxSpeech:")),
+        UIKeyCommand.Create(UIKeyCommand.LeftArrow,UIKeyModifierFlags.Command,new ObjCRuntime.Selector("readBoxPrevious:")),
+        UIKeyCommand.Create(UIKeyCommand.RightArrow,UIKeyModifierFlags.Command,new ObjCRuntime.Selector("readBoxNext:"))
+    ];
+    [Export("readBoxBookmark:")] public void KeyboardBookmark(UIKeyCommand cmd)=>Bookmark(row);
+    [Export("readBoxSpeech:")] public void KeyboardSpeech(UIKeyCommand cmd)=>Toggle();
+    [Export("readBoxPrevious:")] public void KeyboardPrevious(UIKeyCommand cmd)=>Change(chapter-1,0);
+    [Export("readBoxNext:")] public void KeyboardNext(UIKeyCommand cmd)=>Change(chapter+1,0);
     void Toggle()
     {
         if(loading!=null) { Stop();loading.Cancel();return; }
