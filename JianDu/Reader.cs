@@ -64,7 +64,7 @@ class Reader : UITableViewController
         });
     }
 
-    public Reader(Book book,int chapter,int row) : base(UITableViewStyle.Plain)
+    public Reader(Book book,int chapter,int row) : base(UITableViewStyle.Grouped)
     {
         this.book=book;
         this.chapter=chapter;
@@ -102,6 +102,7 @@ class Reader : UITableViewController
         base.ViewWillAppear(animated);
         NavigationController?.SetToolbarHidden(false,false);
         OverrideUserInterfaceStyle=Screens.Option("paper",3) switch {1=>UIUserInterfaceStyle.Light,2=>UIUserInterfaceStyle.Dark,_=>UIUserInterfaceStyle.Unspecified};
+        TableView.BackgroundColor=UIColor.SystemBackground;
         TableView.SeparatorStyle=UITableViewCellSeparatorStyle.None;
         UI.Layout(TableView);
         TableView.AccessibilityIdentifier="reader.paragraphs";
@@ -125,7 +126,7 @@ class Reader : UITableViewController
     }
     void UpdatePage()
     {
-        Title=book.Chapters[chapter].Title;
+        Title=book.Title;
         previous.Enabled=chapter>0;
         next.Enabled=chapter+1<book.Chapters.Length;
         marked.Clear();
@@ -191,10 +192,27 @@ class Reader : UITableViewController
     }
     void Reveal(bool focus)
     {
-        if(focus) UI.Focus(TableView,row);
+        if(focus && row==0 && !UIAccessibility.IsVoiceOverRunning) {
+            TableView.LayoutIfNeeded();
+            TableView.SetContentOffset(new CoreGraphics.CGPoint(0,-TableView.AdjustedContentInset.Top),false);
+        }
+        else if(focus) UI.Focus(TableView,row);
         else TableView.ScrollToRow(NSIndexPath.FromRowSection(row,0),UITableViewScrollPosition.Middle,false);
     }
-    public override string TitleForHeader(UITableView table,nint section)=>book.Chapters[chapter].Title;
+    public override UIView GetViewForHeader(UITableView table,nint section)
+    {
+        var header=table.DequeueReusableHeaderFooterView("chapter") ?? new UITableViewHeaderFooterView(new NSString("chapter"));
+        var title=book.Chapters[chapter].Title;
+        var content=UI.Text(title);
+        content.TextProperties.Color=UIColor.Label;
+        content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        header.ContentConfiguration=content;
+        header.IsAccessibilityElement=true;
+        header.AccessibilityLabel=title;
+        header.AccessibilityTraits=UIAccessibilityTrait.Header;
+        header.AccessibilityIdentifier="reader.chapterTitle";
+        return header;
+    }
     public override nint RowsInSection(UITableView table,nint section)=>Lines.Length;
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
@@ -209,7 +227,7 @@ class Reader : UITableViewController
         cell.AccessibilityIdentifier=$"reader.chapter.{chapter}.paragraph.{n}";
         cell.AccessibilityTraits=UIAccessibilityTrait.Button;
         cell.AccessibilityLabel=Lines[n];
-        cell.AccessibilityHint="朗读或加书签";
+        cell.AccessibilityHint="打开朗读和书签操作";
         Configure(cell,n);
         return cell;
     }
@@ -287,7 +305,7 @@ class Reader : UITableViewController
             if(listening) Speak(n);
         } catch(Exception ex) {
             Stop();
-            if(active && !task.IsCancellationRequested) this.Notice("未能切换章节",ex.Message);
+            if(active) this.Notice("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);
         } finally { loading=null;NavigationItem.Prompt=null; }
     }
     public override UIKeyCommand[] KeyCommands => [

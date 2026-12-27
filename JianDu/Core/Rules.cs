@@ -50,6 +50,13 @@ internal sealed class RulePage : IDisposable
         result.Add(s[start..].Trim());
         return result;
     }
+    // Legado %% alternates matches, bounded by the first nonempty sequence.
+    static IEnumerable<T> Weave<T>(List<List<T>> groups)
+    {
+        if(groups.Count==0) yield break;
+        for(int i=0;i<groups[0].Count;i++)
+            foreach(var group in groups) if(i<group.Count) yield return group[i];
+    }
     public static string Replace(string input,string suffix)
     {
         if(suffix=="") return input;
@@ -79,7 +86,14 @@ internal sealed class RulePage : IDisposable
             var pair=js[0].Split("##",2,StringSplitOptions.None);
             string result="";
             foreach(var alternative in Parts(pair[0],"||")) {
-                var values=Parts(alternative,"&&").Select(x=>Read(x,content)).Where(v=>v!="");
+                IEnumerable<string> Values(string branch) {
+                    var pieces=Parts(branch,"%%");
+                    if(pieces.Count==1) return [Read(branch,content)];
+                    var groups=pieces.Select(x=>Read(x,content,true).Split('\n',StringSplitOptions.RemoveEmptyEntries).ToList())
+                        .Where(x=>x.Count!=0).ToList();
+                    return Weave(groups);
+                }
+                var values=Parts(alternative,"&&").SelectMany(Values).Where(v=>v!="");
                 result=string.Join("\n",values);
                 if(result!="") break;
             }
@@ -87,7 +101,7 @@ internal sealed class RulePage : IDisposable
             if(js.Length==2) result=page.transform?.Invoke(result,js[1]) ?? throw new InvalidDataException("此字段需要脚本转换。");
             return result.Trim();
         }
-        string Read(string rule,bool content)
+        string Read(string rule,bool content,bool many=false)
         {
             if(html==null) return string.Join("\n",JsonSelect(rule).Select(x=>x.ToString()));
             if(rule.StartsWith("@css:",StringComparison.OrdinalIgnoreCase)) rule=rule[5..];
@@ -111,13 +125,18 @@ internal sealed class RulePage : IDisposable
                 };
             }
             var found=targets.Select(Get).Where(x=>x!="");
-            return content ? string.Join("\n",found) : found.FirstOrDefault()??"";
+            return content || many ? string.Join("\n",found) : found.FirstOrDefault()??"";
         }
         public IEnumerable<Node> Select(string rule)
         {
             foreach(var alternative in Parts(rule,"||")){
                 var items=new List<Node>();
                 foreach(string part in Parts(alternative,"&&")) {
+                    var groups=Parts(part,"%%");
+                    if(groups.Count>1) {
+                        items.AddRange(Weave(groups.Select(x=>Select(x).ToList()).Where(x=>x.Count!=0).ToList()));
+                        continue;
+                    }
                     string s=part.StartsWith("@css:",StringComparison.OrdinalIgnoreCase)?part[5..]:part;
                     if(html==null) items.AddRange(JsonSelect(s).Select(x=>new Node(page,null,x)));
                     else items.AddRange(HtmlSelect(Parts(s.TrimStart('@'),"@")).Select(x=>new Node(page,x,default)));

@@ -40,6 +40,9 @@ static class Preview
             var reader=new Reader(sample,0,0);
             nav.PushViewController(reader,false);
             await Verify("reader");
+            var heading=reader.TableView.GetHeaderView(0);
+            if(heading==null || heading.Bounds.Height<1 || heading.AccessibilityLabel!=sample.Chapters[0].Title ||
+               !heading.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Header)) throw new Exception("Missing chapter heading");
             var first=reader.TableView.VisibleCells[0];
             if(first.AccessibilityCustomActions is not {Length:>=3} || reader.ToolbarItems is not {Length:>=2})
                 throw new Exception("Missing reader controls");
@@ -51,6 +54,17 @@ static class Preview
             nav.PopToRootViewController(false);
             nav.PushViewController(Screens.Sources(),false);
             await Verify("sources");
+            nav.PopToRootViewController(false);
+            nav.PushViewController(new Reader(sample,0,0),false);
+            await Task.Delay(600);
+            var scene=window.WindowScene!;
+            string? rotationError=null;
+            scene.RequestGeometryUpdate(new UIWindowSceneGeometryPreferencesIOS(UIInterfaceOrientationMask.LandscapeRight),
+                error=>rotationError=error.LocalizedDescription);
+            for(int i=0;i<40 && window.Bounds.Width<window.Bounds.Height && rotationError==null;i++)
+                await Task.Delay(100);
+            if(window.Bounds.Width<window.Bounds.Height) throw new Exception(rotationError??"Landscape timeout");
+            await Verify("landscape");
             Report("done",string.Join("\n",report));
         } catch(Exception ex) { Report("error",ex.ToString()); }
     }

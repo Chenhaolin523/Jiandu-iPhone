@@ -32,7 +32,7 @@ for preferred,size,mode in [
         sim("install",udid,str(app))
         folder=Path(sim("get_app_container",udid,bundle,"data"))/"Documents"
         print(sim("launch",udid,bundle,"--layout-review","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)
-        for page in ["shelf","reader","settings","sources","done"]:
+        for page in ["shelf","reader","settings","sources","landscape","done"]:
             start=time.time()
             while not (folder/(page+".txt")).exists():
                 if (folder/"error.txt").exists():
@@ -42,7 +42,7 @@ for preferred,size,mode in [
                 time.sleep(.15)
             if page!="done":
                 (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
-        if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 4:
+        if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 5:
             raise RuntimeError("Duplicate screen captures")
         report=name+"\n"+(folder/"done.txt").read_text()
         print(report,flush=True)

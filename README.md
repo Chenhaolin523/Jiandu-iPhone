@@ -1,6 +1,6 @@
-# 简读 · iPhone 开发预览版
+# ReadBox · iPhone 开发预览版
 
-此目录是完整的 Codex iOS 工程。JianDu 使用 C#、.NET 10 for iOS 和 UIKit，最低部署版本 iOS 16。应用名称为简读。使用独立沙盒、独立项目标识和自有同步文件。无需 Android 工程。Checks 是 Windows 或 Mac 上的独立核心测试，不会打进应用。
+此目录是完整的 Codex iOS 工程。JianDu 使用 C#、.NET 10 for iOS 和 UIKit，最低部署版本 iOS 16。应用名称为 ReadBox。使用独立沙盒、独立项目标识和自有同步文件。无需 Android 工程。Checks 是 Windows 或 Mac 上的独立核心测试，不会打进应用。
 
 ## 在 iPhone 上安装
 
@@ -26,7 +26,7 @@
    ```
 
    脚本会执行 `dotnet build JianDu/JianDu.csproj -t:Run -f net10.0-ios -c Debug -r ios-arm64` 并传入设备和签名参数。如果系统要求信任开发者，核对是自己的 Apple 账户后，在「设置 → 通用 → VPN 与设备管理」按提示操作。使用免费 Personal Team 时，开发描述文件有效期通常为 7 天。续签尽量保持同一 Bundle ID 和 Team，重装前先做备份。
-5. 打开「简读 → 书架 → 岛上来信 → 开始阅读」。按 [真机验收表](ACCESSIBILITY.md) 测试。可以把 Samples 下的 TXT 和 EPUB 放到 iCloud 云盘，在简读中选择「导入本地书籍」。
+5. 打开「ReadBox → 书架 → 岛上来信 → 开始阅读」。按 [真机验收表](ACCESSIBILITY.md) 测试。可以把 Samples 下的 TXT 和 EPUB 放到 iCloud 云盘，在 ReadBox 中选择「导入本地书籍」。
 
 ### 排查安装问题
 
@@ -44,10 +44,10 @@
 - 发现、搜索和换源使用 Legado JSON 的部分规则，说明见 [书源范围](SOURCES.md)。没有预装外部书源。换源会保留原书并尝试按章节名定位。目录更新限原有章节顺序及网址不变的追加更新。
 - 设置中的「备份与恢复」导出自有 ZIP，含原文、缓存和个人记录。未加密，请妥善保存。只恢复书架中不存在的书，不包含书源、服务器密码或系统偏好。单书 JSON 上限 64 MB，合计 128 MB、最多 2000 本。此 ZIP 与 Android 备份格式不同。
 - WebDAV 只同步当前应用的进度、书籍标识与书签摘录，采用 HTTPS Basic 认证。需已存在的私人文件夹及支持强 ETag 的服务。用户名和目录保存在本机，应用专用密码每次输入。文件名为 jiandu-codex-progress-v1.json。以设备时钟较新者为准，书签并集合并，已删书签可能再出现。相同字节的本地文件或相同在线图书地址可匹配。请先导入同一文件再进行同步。
-- 目前不含 Android 旧备份导入、RSS、漫画、完整动态书源和商店发布素材。首次试用请先用样本或副本。
+- 已支持从 Android 备份中单独提取书源。目前不含 Android 书架整库迁移、RSS、漫画、完整动态书源和商店发布素材。首次试用请先用样本或副本。
 
 ## 验证记录
 
 安装 .NET 8 SDK 后在本目录运行 `dotnet run --project Checks/Checks.csproj`。该项目直接编译同一份核心源码，用本机 SQLite 和内存 HTTP 响应验证导书、存取、书源和同步。
 
-本次 Windows 检查中 24 项核心测试通过。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。GitHub Actions 已在 macOS 上通过 Release 真机构建并生成未签名的 ARM64 IPA。待在 iPhone 上签名安装、验证旁白与动态字体。真实站点兼容性和真实 WebDAV 服务待验。
+Windows 常规测试通过 42 项。设置环境变量 READBOX_ANDROID_SAMPLE 指向原版默认 bookSources.json 后，连同额外的样本往返验证共通过 43 项。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。GitHub Actions 已在 macOS 上通过 Release 真机构建并生成未签名的 ARM64 IPA。待在 iPhone 上签名安装、验证旁白与动态字体。真实站点兼容性和真实 WebDAV 服务待验。

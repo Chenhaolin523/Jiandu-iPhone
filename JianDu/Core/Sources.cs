@@ -28,14 +28,33 @@ public record Source(string Url,string Name,string Group,string Json,JsonElement
         ["ruleBookInfo.tocUrl"]="ruleChapterUrl",["ruleToc.chapterList"]="ruleChapterList",
         ["ruleToc.chapterName"]="ruleChapterName",["ruleToc.chapterUrl"]="ruleContentUrl",
         ["ruleToc.nextTocUrl"]="ruleChapterUrlNext",["ruleContent.content"]="ruleBookContent",
-        ["ruleContent.nextContentUrl"]="ruleContentUrlNext"
+        ["ruleContent.nextContentUrl"]="ruleContentUrlNext",["ruleContent.replaceRegex"]="ruleBookContentReplace"
     };
-    public bool Old=>Root.TryGetProperty("ruleSearchList",out _) && !Root.TryGetProperty("ruleSearch",out _);
+    public bool Old=>!Root.TryGetProperty("ruleSearch",out _) &&
+        (Root.TryGetProperty("ruleSearchList",out _) || Root.TryGetProperty("ruleBookContent",out _));
+    static string ConvertLegacy(string raw,string section,string key)
+    {
+        string value=raw.Trim();
+        if(key=="") return value.Replace("searchKey","{{key}}").Replace("searchPage","{{page}}");
+        if(section=="ruleContent" && key=="content" && value.StartsWith('$') && !value.StartsWith("$."))
+            value=value[1..];
+        if(value.StartsWith("@css:",StringComparison.OrdinalIgnoreCase) || value.StartsWith('/') ||
+           value.Contains("@js:",StringComparison.OrdinalIgnoreCase) || value.Contains("<js>",StringComparison.OrdinalIgnoreCase)) return value;
+        // Keep a leading CSS id intact. In a legacy replacement, # separates pattern and replacement.
+        var start=value.StartsWith('#') && !value.StartsWith("##") && key!="replaceRegex" ? 1:0;
+        int hash=value.IndexOf('#',start);
+        var selector=hash<0?value:value[..hash];
+        string suffix=hash<0?"":value[hash..];
+        if(!suffix.Contains("##")) suffix=suffix.Replace("#","##");
+        if(!selector.Contains("||")) selector=selector.Replace("|","||");
+        if(!selector.Contains("&&") && !selector.Contains("http")) selector=selector.Replace("&","&&");
+        return selector+suffix;
+    }
     public string Rule(string section,string key="")
     {
         if (!Root.TryGetProperty(section,out var node)) {
             if(!Old || !Legacy.TryGetValue(section+(key==""?"":"."+key),out var field) || !Root.TryGetProperty(field,out var legacy)) return "";
-            return legacy.ToString().Replace("searchKey","{{key}}").Replace("searchPage","{{page}}").Trim();
+            return ConvertLegacy(legacy.ToString(),section,key);
         }
         if(key=="") return node.ToString().Trim();
         if(node.ValueKind==JsonValueKind.String) {
@@ -67,6 +86,11 @@ public record Source(string Url,string Name,string Group,string Json,JsonElement
                 return "不是可请求的 HTTPS 网址";
             if(Rule("searchUrl")=="" && (!ExploreEnabled || Rule("exploreUrl")=="")) return "缺少搜索和发现入口";
             if(Rule("ruleToc","chapterList")==""||Rule("ruleContent","content")=="") return "缺少目录或正文规则";
+            foreach(var required in new[]{Rule("ruleToc","chapterList"),Rule("ruleContent","content")}) {
+                var part=required.TrimStart('-','+');
+                if(part.StartsWith("@xpath:",StringComparison.OrdinalIgnoreCase)||part.StartsWith("//")) return "主规则依赖 XPath";
+                if(part.StartsWith("@js:",StringComparison.OrdinalIgnoreCase)||part.StartsWith("<js>",StringComparison.OrdinalIgnoreCase)) return "主规则依赖脚本";
+            }
             return null;
         }
     }

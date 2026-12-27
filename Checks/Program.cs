@@ -4,6 +4,16 @@ using System.Text;
 using System.Text.Json;
 using ReadBox;
 
+if (args is ["--inspect",var sourceFile]) {
+    try {
+        var pack=SourcePackage.Read(sourceFile);
+        Console.WriteLine($"共 {pack.Items.Length} 条，重复 {pack.Duplicates} 条，无效 {pack.Errors.Length} 条");
+        foreach(var group in pack.Items.GroupBy(s=>s.Report)) Console.WriteLine($"{group.Count()} 条，{group.Key}");
+        foreach(var message in pack.Errors.Take(20)) Console.WriteLine(message);
+    } catch(Exception ex) {Console.Error.WriteLine("无法读取书源，"+ex.Message); Environment.ExitCode=1;}
+    return;
+}
+
 if (OperatingSystem.IsWindows()) SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
 else SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
 int passed=0;
@@ -122,6 +132,7 @@ try {
     }
     try { Backup.Read(epub); throw new Exception("unexpected archive"); }
     catch(InvalidDataException){ Check(true,"拒绝无关压缩包"); }
+    await SourceChecks.Run(dir.FullName, Check);
     db2.Delete(e.Id);
     Check(db2.Shelf().Count==0 && db2.Marks(e.Id).Count==0,"删除书籍和关联书签");
     Console.WriteLine($"{passed} checks passed");
