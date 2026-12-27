@@ -11,9 +11,35 @@ static class Screens
         token.ThrowIfCancellationRequested();
         return run(db);
     },token);
-    public static async Task<Book> ImportBook(string path,CancellationToken ct)
+    // Do not let managed exceptions unwind through the native coordination callback.
+    static Book ReadDocument(NSUrl url,CancellationToken ct)
     {
-        var book=await Task.Run(()=>Import.Read(path),ct);
+        if(!url.IsFileUrl || url.Path is not string path ||
+            Path.GetExtension(path).ToLowerInvariant() is not (".txt" or ".epub"))
+            throw new InvalidDataException("请选择 TXT 或 EPUB 文件。");
+        bool access=url.StartAccessingSecurityScopedResource();
+        try {
+            using var coordinator=new NSFileCoordinator();
+            using var cancel=ct.Register(coordinator.Cancel);
+            Book? result=null;
+            Exception? failure=null;
+            coordinator.CoordinateRead(url,0,out var error,local=>{
+                try {
+                    ct.ThrowIfCancellationRequested();
+                    if(local.Path is not string file) throw new IOException("文件位置不可用。");
+                    result=Import.Read(file);
+                } catch(Exception ex) {failure=ex;}
+            });
+            ct.ThrowIfCancellationRequested();
+            if(error!=null) throw new IOException("无法读取文件，请确认云端文件已下载并可访问。"+error.LocalizedDescription);
+            if(failure!=null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            return result??throw new IOException("未取得文件，请在「文件」中下载后重试。");
+        } finally {if(access) url.StopAccessingSecurityScopedResource();}
+    }
+    public static Task<Book> ImportDocument(NSUrl url,CancellationToken ct)=>ImportBook(()=>ReadDocument(url,ct),ct);
+    static async Task<Book> ImportBook(Func<Book> read,CancellationToken ct)
+    {
+        var book=await Task.Run(read,ct);
         await Storage(db=>{db.Save(book);return true;},ct);
         return book;
     }
@@ -26,8 +52,11 @@ static class Screens
     {
         string filter="",group="";
         return new Page("书架",p=> {
+            if(p.ImportResult is {} last) p.Add("外部导入结果",()=>p.Ask(last.Summary,last.Detail,"知道了",()=>{
+                p.ImportResult=null;p.Refresh();
+            }),last.Summary);
             p.Add("导入本地书籍",()=>p.Pick(true,async (path,ct)=> {
-                var book=await ImportBook(path,ct);
+                var book=await ImportBook(()=>Import.Read(path),ct);
                 ct.ThrowIfCancellationRequested();
                 p.Refresh();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");

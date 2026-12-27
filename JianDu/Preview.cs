@@ -58,6 +58,8 @@ static class Preview
             State.MagicTap.Invoke();
             if(!reader.ToolbarItems!.Any(item=>item.Title=="暂停")) throw new Exception("Failed to resume");
             report.Add("Magic Tap start/pause/resume controls OK");
+            reader.VerifyInterruptions();
+            report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
             nav.PushViewController(Screens.Preferences(),false);
             await Verify("settings");
             nav.PopViewController(false);
@@ -77,8 +79,52 @@ static class Preview
                 await Task.Delay(100);
             if(window.Bounds.Width<window.Bounds.Height) throw new Exception(rotationError??"Landscape timeout");
             await Verify("landscape");
+            var current=(Reader)nav.TopViewController!;
+            var shelf=(Page)nav.ViewControllers!.First();
+            var menu=UIAlertController.Create("阅读操作",null,UIAlertControllerStyle.Alert);
+            menu.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
+            await current.PresentViewControllerAsync(menu,false);
+            string path=Path.Combine(root,"外部导入测试.txt");
+            await File.WriteAllTextAsync(path,"第一章 测试\n"+Book.Sample.Chapters[0].Paragraphs[0]);
+            using var url=Foundation.NSUrl.FromFilename(path);
+            ReaderScene.OpenDocuments(tabs,[url]);
+            for(int i=0;i<100 && shelf.ImportResult==null;i++) await Task.Delay(80);
+            if(nav.TopViewController!=current || current.PresentedViewController!=menu ||
+               !State.Db.Shelf().Any(e=>e.Title=="外部导入测试"))
+                throw new Exception("Coordinated import with menu failed: "+shelf.ImportResult);
+            await current.DismissViewControllerAsync(false);
+            report.Add("Coordinated TXT read with active reader menu OK");
             Report("done",string.Join("\n",report));
         } catch(Exception ex) { Report("error",ex.ToString()); }
+    }
+}
+
+partial class Reader
+{
+    internal void VerifyInterruptions()
+    {
+        var before=current;
+        int position=row;
+        HandleInterruption(true,false);
+        if(!paused || !needsRestart) throw new Exception("Interruption did not invalidate speech");
+        HandleInterruption(false,true);
+        if(paused || current==null || current==before || row!=position)
+            throw new Exception("Did not restart the same paragraph");
+        HandleInterruption(true,false);
+        HandleInterruption(false,false);
+        if(!paused) throw new Exception("Resumed without system hint");
+        HandleInterruption(true,false);
+        HandleInterruption(false,true);
+        if(!paused) throw new Exception("Unexpected automatic resume from pause");
+        Resume();
+        Pause();
+        HandleInterruption(true,false);
+        HandleInterruption(false,true);
+        if(!paused) throw new Exception("Overrode user pause");
+        var commands=controls.Select(x=>x.Command).ToArray();
+        Stop();
+        if(commands.Length!=4 || commands.Any(x=>x.Enabled) || controls.Count!=0)
+            throw new Exception("Remote controls left active");
     }
 }
 #endif

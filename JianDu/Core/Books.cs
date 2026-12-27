@@ -131,8 +131,17 @@ public static class Import
         var opf = Xml("META-INF/container.xml").Descendants().FirstOrDefault(x => x.Name.LocalName == "rootfile")
             ?.Attribute("full-path")?.Value ?? throw new InvalidDataException("EPUB 缺少目录。");
         var doc = Xml(opf);
-        var items = doc.Descendants().Where(x => x.Name.LocalName == "item" && x.Attribute("id") != null)
-            .ToDictionary(x => (string)x.Attribute("id")!);
+        var items=new Dictionary<string,XElement>(StringComparer.Ordinal);
+        foreach(var item in doc.Descendants().Where(x=>x.Name.LocalName=="item")) {
+            var key=(string?)item.Attribute("id");
+            if(string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace((string?)item.Attribute("href"))) continue;
+            // Some exporters duplicate manifest IDs. Prefer the first entry backed by a local file.
+            if(!items.TryAdd(key,item) && !Exists(items[key]) && Exists(item)) items[key]=item;
+        }
+        bool Exists(XElement item) {
+            try {return zip.GetEntry(Resolve(item))!=null;}
+            catch(Exception ex) when(ex is UriFormatException or InvalidDataException) {return false;}
+        }
         string Resolve(XElement item)=>Relative(opf,(string?)item.Attribute("href")??"");
         string Relative(string file,string href) {
             var uri = new Uri(new Uri("https://archive.invalid/" + file),href);

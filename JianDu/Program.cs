@@ -54,31 +54,51 @@ public class ReaderScene : UIWindowSceneDelegate
 
     public override void OpenUrlContexts(UIScene scene,NSSet<UIOpenUrlContext> contexts)
     {
-        if(contexts is not {Count:>0} || Window?.RootViewController is not UITabBarController tabs ||
-            tabs.ViewControllers?[0] is not UINavigationController nav ||
-            nav.ViewControllers?.FirstOrDefault() is not Page shelf) return;
+        if(contexts is not {Count:>0} || Window?.RootViewController is not UITabBarController tabs) return;
         var urls=contexts.ToArray<UIOpenUrlContext>().Select(c=>c.Url).Where(u=>u.IsFileUrl && u.Path!=null).ToArray();
-        if(urls.Length==0) return;
-        if(tabs.PresentedViewController!=null) { UI.Say("请关闭当前对话框后重新打开文件");return; }
-        tabs.SelectedIndex=0;
-        nav.PopToRootViewController(false);
-        shelf.Work("正在导入书籍",async ct=>{
+        OpenDocuments(tabs,urls);
+    }
+    internal static void OpenDocuments(UITabBarController tabs,NSUrl[] urls)
+    {
+        if(urls.Length==0 || tabs.ViewControllers?.FirstOrDefault() is not UINavigationController nav ||
+            nav.ViewControllers?.FirstOrDefault() is not Page shelf) return;
+        bool keepPage=HasPresentation(tabs,nav);
+        if(!keepPage) {
+            tabs.SelectedIndex=0;
+            nav.PopToRootViewController(false);
+        }
+        shelf.Work("正在读取外部书籍",async ct=>{
             int count=0;
+            var failures=new List<string>();
             foreach(var url in urls) {
                 ct.ThrowIfCancellationRequested();
-                bool access=url.StartAccessingSecurityScopedResource();
                 try {
-                    var path=url.Path!;
-                    if(Path.GetExtension(path).ToLowerInvariant() is not (".txt" or ".epub"))
-                        throw new InvalidDataException("请选择 TXT 或 EPUB 文件。");
-                    await Screens.ImportBook(path,ct);
+                    await Screens.ImportDocument(url,ct);
                     count++;
-                    shelf.Refresh();
-                } finally {if(access) url.StopAccessingSecurityScopedResource();}
+                } catch(Exception ex) when(ex is not OperationCanceledException) {
+                    failures.Add($"{url.LastPathComponent}，{ex.Message}");
+                }
             }
-            shelf.Notice("导入完成",$"已导入 {count} 本书");
+            string summary=$"已导入 {count} 本书"+(failures.Count==0?"":$"，{failures.Count} 本失败");
+            string detail=string.Join("\n",failures);
+            if(keepPage || HasPresentation(tabs,nav) || nav.TopViewController!=shelf || tabs.SelectedViewController!=nav) {
+                shelf.ImportResult=(summary,detail);
+                UI.Say(summary+"，可在书架查看");
+            } else {
+                shelf.ImportResult=null;
+                shelf.Notice(summary,detail);
+            }
+            if(shelf.IsViewLoaded) shelf.Refresh();
         });
     }
+    static bool HasPresentation(UITabBarController tabs,UINavigationController shelf)
+    {
+        bool Occupied(UIViewController? vc)=>vc?.PresentedViewController!=null || vc?.GetTransitionCoordinator()!=null;
+        var selected=tabs.SelectedViewController;
+        return Occupied(tabs) || Occupied(selected) || Occupied((selected as UINavigationController)?.TopViewController)
+            || Occupied(shelf) || Occupied(shelf.TopViewController);
+    }
+
 }
 
 static class State

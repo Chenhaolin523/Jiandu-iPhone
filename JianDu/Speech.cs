@@ -14,17 +14,7 @@ partial class Reader
         observers.Add(AVAudioSession.Notifications.ObserveInterruption((_,e)=>{
             bool began=e.InterruptionType==AVAudioSessionInterruptionType.Began;
             bool resume=!began && e.Option.HasFlag(AVAudioSessionInterruptionOptions.ShouldResume);
-            BeginInvokeOnMainThread(()=>{
-                if(!active || current==null) return;
-                interrupted=began;
-                if(began) {
-                    resumeAfterCall=!paused;
-                    Pause();
-                } else {
-                    if(resumeAfterCall && resume) Resume();
-                    resumeAfterCall=false;
-                }
-            });
+            BeginInvokeOnMainThread(()=>HandleInterruption(began,resume));
         }));
         observers.Add(AVAudioSession.Notifications.ObserveRouteChange((_,e)=>{
             if(e.Reason!=AVAudioSessionRouteChangeReason.OldDeviceUnavailable) return;
@@ -33,6 +23,23 @@ partial class Reader
                 if(active) Pause();
             });
         }));
+    }
+    void HandleInterruption(bool began,bool mayResume)
+    {
+        if(!active || current==null || interrupted==began) return;
+        interrupted=began;
+        if(began) {
+            resumeAfterCall=!paused;
+            // Discard the interrupted utterance even if the synthesizer thinks it can continue.
+            paused=true;
+            needsRestart=true;
+            synth?.StopSpeaking(AVSpeechBoundary.Immediate);
+            Status();
+        } else {
+            bool restart=resumeAfterCall && mayResume;
+            resumeAfterCall=false;
+            if(restart) Resume();
+        }
     }
     bool Activate()
     {
@@ -132,7 +139,11 @@ partial class Reader
         play.Title="朗读";
         if(!ownsSession) return;
         ownsSession=false;
-        foreach(var (command,token) in controls) { command.RemoveTarget(token);token.Dispose(); }
+        foreach(var (command,token) in controls) {
+            command.Enabled=false;
+            command.RemoveTarget(token);
+            token.Dispose();
+        }
         controls.Clear();
         MPNowPlayingInfoCenter.DefaultCenter.NowPlaying=null!;
         AVAudioSession.SharedInstance().SetActive(false,AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation,out _);

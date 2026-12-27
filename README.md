@@ -50,4 +50,4 @@
 
 安装 .NET 8 SDK 后在本目录运行 `dotnet run --project Checks/Checks.csproj`。该项目直接编译同一份核心源码，用本机 SQLite 和内存 HTTP 响应验证导书、存取、书源和同步。
 
-Windows 常规测试通过 60 项。设置环境变量 READBOX_ANDROID_SAMPLE 指向原版默认 bookSources.json 后，连同额外的样本往返验证共通过 61 项。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。GitHub Actions 已在 macOS 上通过 Release 真机构建并生成未签名的 ARM64 IPA。待在 iPhone 上签名安装、验证旁白与动态字体。真实站点兼容性和真实 WebDAV 服务待验。
+Windows 常规测试通过 62 项。设置环境变量 READBOX_ANDROID_SAMPLE 指向原版默认 bookSources.json 后，连同额外的样本往返验证共通过 63 项。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。GitHub Actions 已在 macOS 上通过 Release 真机构建并生成未签名的 ARM64 IPA。待在 iPhone 上签名安装、验证旁白与动态字体。真实站点兼容性和真实 WebDAV 服务待验。

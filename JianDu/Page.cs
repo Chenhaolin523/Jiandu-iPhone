@@ -91,6 +91,7 @@ class Page : UITableViewController
     CancellationTokenSource? busy;
     NSObject? fontObserver;
     (string Name,string? Detail,int Index)? returnTarget;
+    public (string Summary,string Detail)? ImportResult {get;set;}
     public bool HasRows => items.Count>0;
     public Page(string title,Action<Page> contents) : base(UITableViewStyle.InsetGrouped)
     {

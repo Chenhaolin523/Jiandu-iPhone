@@ -77,6 +77,25 @@ static class RegressionChecks
             check(epub.Chapters.Single().Title=="第一章" && epub.Chapters[0].Paragraphs.Single()=="正文" &&
                 epub.Cover?.Length==5,modern?"EPUB 3 nav 目录":"EPUB 2 NCX 目录和封面");
         }
+        foreach(bool missingFirst in new[]{false,true}) {
+            string malformed=Path.Combine(folder,missingFirst?"missing-first.epub":"duplicate.epub");
+            File.Copy(Path.Combine(folder,"three.epub"),malformed);
+            using(var zip=ZipFile.Open(malformed,ZipArchiveMode.Update)) {
+                zip.GetEntry("OPS/main.opf")!.Delete();
+                using(var writer=new StreamWriter(zip.CreateEntry("OPS/main.opf").Open()))
+                    writer.Write($"""
+                        <package><manifest>
+                        <item id="c" href="{(missingFirst?"absent.xhtml":"text/c.xhtml")}" media-type="application/xhtml+xml"/>
+                        <item id="c" href="second.xhtml" media-type="application/xhtml+xml"/>
+                        </manifest><spine><itemref idref="c"/></spine></package>
+                        """);
+                using var other=new StreamWriter(zip.CreateEntry("OPS/second.xhtml").Open());
+                other.Write("<body><p>备用内容</p></body>");
+            }
+            var chapter=Import.Read(malformed).Chapters.Single();
+            check(chapter.Paragraphs.Last()==(missingFirst?"备用内容":"正文"),
+                missingFirst?"EPUB 重复 ID 跳过不存在的首个资源":"EPUB 重复 ID 优先保留首个有效资源");
+        }
         string path=Path.Combine(folder,"storage.db");
         using var library=new Library(path);
         library.Save(book);
