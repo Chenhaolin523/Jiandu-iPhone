@@ -73,7 +73,7 @@ public static class Import
     }
 
     // Keep extremely long lines navigable without splitting a UTF-16 surrogate pair.
-    static IEnumerable<string> SplitLong(string line)
+    internal static IEnumerable<string> SplitLong(string line)
     {
         int start = 0;
         while (line.Length - start > 480) {

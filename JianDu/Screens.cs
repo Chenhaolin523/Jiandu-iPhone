@@ -160,51 +160,78 @@ static class Screens
         p.Add("同步会上传书籍标识、位置、时间和书签摘录。进度以较新的为准，书签取并集，已删除书签可能重新出现。不会上传书籍文件或书源。");
     });
 
-    static Page Sources()=>new("书源管理",p=>{
-        p.Add("导入 JSON 文件",()=>p.Pick(false,async (file,ct)=>{
-            if(new FileInfo(file).Length>4*1024*1024) throw new InvalidDataException("请选择 4 MB 以内的书源文件。");
-            var json=await File.ReadAllTextAsync(file,ct);
-            var accepted=new List<Source>();
-            int skipped=0;
-            using var doc=System.Text.Json.JsonDocument.Parse(json);
-            IEnumerable<System.Text.Json.JsonElement> elements=doc.RootElement.ValueKind==System.Text.Json.JsonValueKind.Array?
-                doc.RootElement.EnumerateArray():new[]{doc.RootElement};
-            foreach(var element in elements) {
-                try { accepted.Add(Source.Parse(element.GetRawText()).Single()); }
-                catch(Exception) { skipped++; }
-            }
-            if (accepted.Count==0) throw new InvalidDataException("没有有效的 HTTPS 书源。");
-            p.Ask("确认导入", $"可导入 {accepted.Count} 个，跳过 {skipped} 个。同网址会覆盖。请只导入可信且获授权的书源。",
-                "导入",()=>{Db.SaveSources(accepted);p.Refresh();UI.Say("已导入");});
-        }));
+    public static Page Sources()=>new("书源管理",p=>{
+        p.Add("导入书源",()=>p.Pick(false,async (file,ct)=>{
+            var package=await Task.Run(()=>SourcePackage.Read(file),ct);
+            ct.ThrowIfCancellationRequested();
+            var existing=Db.Sources().Select(x=>x.Url).ToHashSet();
+            var fresh=package.Items.Where(x=>!existing.Contains(x.Url)).ToArray();
+            int savedOnly=package.Items.Count(s=>!s.Runnable);
+            p.Push(new Page("导入检查",q=>{
+                q.Header($"共 {package.Items.Length} 个书源，新增 {fresh.Length} 个，已有 {package.Items.Length-fresh.Length} 个");
+                q.Add($"仅保存 {savedOnly} 个，其余需实际验证。文件内重复 {package.Duplicates} 个，保留首条。无效 {package.Errors.Length} 个。");
+                void Save(Source[] items) {
+                    Db.SaveSources(items);q.Back();UI.Say($"已保存 {items.Length} 个书源");
+                }
+                if(fresh.Length>0) q.Add("仅导入新增书源",()=>Save(fresh),"保留本机已有规则");
+                if(fresh.Length<package.Items.Length) q.Add("全部导入并覆盖已有书源",()=>q.Ask("覆盖同网址的书源？",
+                    "将替换本机对应的规则、分组和启用状态。","覆盖",()=>Save(package.Items),true));
+                q.Add("取消导入",q.Back);
+                if(package.Errors.Length>0) q.Add("查看格式错误",()=>q.Push(new Page("格式错误",r=>{
+                    foreach(var error in package.Errors) r.Add(error);
+                })));
+                q.Header("规则检查");
+                foreach(var s in package.Items) q.Add(s.Name,null,(existing.Contains(s.Url)?"已有，":"新增，")+s.Report);
+            }));
+        },sources:true),"支持阅读 JSON 或备份 ZIP。请只导入可信且获授权的书源。");
         p.Add("新建书源",()=>p.Push(new Editor(null)));
-        foreach(var g in Db.Sources().GroupBy(s=>s.Group)) {
+        var all=Db.Sources();
+        if(all.Count>0) p.Add("导出全部书源",()=>p.Ask("导出未加密的 JSON？",
+            "原始字段可能包含登录信息、请求头和脚本。请保存在私人目录。","导出",()=>p.Work("正在导出",async ct=>{
+                var file=Path.Combine(Path.GetTempPath(),$"bookSource-{Guid.NewGuid():N}.json");
+                try {
+                    await File.WriteAllTextAsync(file,SourcePackage.Export(all),ct);
+                    ct.ThrowIfCancellationRequested();
+                    var picker=new UIDocumentPickerViewController([NSUrl.FromFilename(file)],true);
+                    picker.DidPickDocumentAtUrls+=(_,_)=>{File.Delete(file);UI.Say("书源已导出");};
+                    picker.WasCancelled+=(_,_)=>File.Delete(file);
+                    p.PresentViewController(picker,UI.Animate,null);
+                } catch {File.Delete(file);throw;}
+            })), $"共 {all.Count} 个，包含已停用的书源");
+        foreach(var g in all.GroupBy(s=>s.Group)) {
             p.Header(g.Key==""?"未分组":g.Key);
             foreach(var source in g) p.Add(source.Name,()=>p.Push(new Page(source.Name,q=>{
-                q.Add("编辑 JSON 和分组",()=>q.Push(new Editor(source)));
-                q.Add("检测首页连接",()=>q.Work("正在检测",async ct=>{
-                    await Web.Test(source,ct);q.Notice("首页可访问","搜索、目录和正文规则需另行验证。");
-                }));
-                q.Add("移除书源",()=>q.Ask("移除书源？","尚未缓存的章节将无法加载。","移除",()=>{Db.RemoveSource(source.Url);q.Back();},true));
-            })),source.Url);
+                var s=Db.Sources().Single(x=>x.Url==source.Url);
+                q.Header(s.Report);
+                q.Add("书源网址",null,s.Url);
+                q.Add(s.Enabled?"停用书源":"启用书源",()=>{Db.SaveSources([s.Toggle()]);q.Refresh();UI.Say(s.Enabled?"已停用":"已启用");});
+                q.Add("编辑 JSON 和分组",()=>q.Push(new Editor(s)));
+                if(s.Runnable) {
+                    if(s.Rule("searchUrl")!="") q.Add("验证搜索规则",()=>SearchBox(q,only:s));
+                    q.Add("检测首页连接",()=>q.Work("正在检测",async ct=>{
+                        await Web.Test(s,ct);q.Notice("首页可访问","搜索、目录和正文规则需另行验证。");
+                    }));
+                }
+                q.Add("移除书源",()=>q.Ask("移除书源？","尚未缓存的章节将无法加载。","移除",()=>{Db.RemoveSource(s.Url);q.Back();},true));
+            })),source.Report);
         }
     });
 
     public static Page Discover()=>new("发现",p=>{
         p.Add("多书源搜索",()=>SearchBox(p));
         p.Add("管理书源",()=>p.Push(Sources()));
-        var sources=Db.Sources();
-        if (sources.Count==0) p.Add("尚未添加书源。可导入有权访问的 HTTPS 书源。");
+        var sources=Db.Sources().Where(s=>s.Runnable).ToList();
+        if (sources.Count==0) p.Add("暂无可用的文字书源，请在管理书源中查看原因。");
         foreach(var src in sources) {
             p.Header(src.Name);
-            p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name);
+            if(src.Rule("searchUrl")!="") p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name);
             foreach(var option in src.Categories())
                 p.Add(option.Name,()=>Find(p,[src],"",option.Url,null));
         }
     });
     static void SearchBox(Page p,string term="",Entry? previous=null,Source? only=null)
     {
-        Source[] sources=only==null ? Db.Sources().ToArray():[only];
+        Source[] sources=only==null ? Db.Sources().Where(s=>s.Runnable && s.Rule("searchUrl")!="").ToArray():[only];
         if (sources.Length==0) {p.Push(Sources());return;}
         p.Input("搜索图书",$"将在 {sources.Length} 个书源中搜索",term,q=>{
             if(q!="") Find(p,sources,q,null,previous);

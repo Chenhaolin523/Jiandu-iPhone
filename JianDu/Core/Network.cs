@@ -2,8 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using AngleSharp.Dom;
-using AngleSharp.Html.Parser;
 
 namespace ReadBox;
 
@@ -74,115 +72,103 @@ public sealed class Dav(HttpClient client)
     }
 }
 
-public record Source(string Url,string Name,string Group,string Json,JsonElement Root)
-{
-    public static IEnumerable<Source> Parse(string text)
-    {
-        using var doc = JsonDocument.Parse(text.TrimStart('\uFEFF'));
-        var value = doc.RootElement;
-        IEnumerable<JsonElement> list = value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : new[]{value};
-        foreach (var item in list) {
-            if(item.TryGetProperty("enabled",out var enabled) && enabled.ValueKind==JsonValueKind.False)
-                throw new InvalidDataException("此书源已停用。");
-            string url = item.GetProperty("bookSourceUrl").GetString()!;
-            Transport.Https(url);
-            string name = item.GetProperty("bookSourceName").GetString()!;
-            if (string.IsNullOrWhiteSpace(name)) throw new InvalidDataException("缺少书源名称。");
-            yield return new(url,name,item.TryGetProperty("bookSourceGroup",out var g)?g.ToString():"",item.GetRawText(),item.Clone());
-        }
-    }
-    public string Rule(string section,string key="")
-    {
-        if (!Root.TryGetProperty(section,out var node)) return "";
-        if (key == "") return node.ToString();
-        if (node.ValueKind == JsonValueKind.String) {
-            using var doc = JsonDocument.Parse(node.GetString()!);
-            node = doc.RootElement.Clone();
-        }
-        return node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key,out var value)? value.ToString().Trim() : "";
-    }
-    public IEnumerable<(string Name,string Url)> Categories() =>
-        Rule("exploreUrl").Split(["\n","&&"],StringSplitOptions.RemoveEmptyEntries)
-            .Select(x=>x.Split("::",2,StringSplitOptions.TrimEntries)).Where(x=>x.Length==2).Select(x=>(x[0],x[1]));
-}
+
 public record Result(Source Source,string Name,string Author,string Link);
 
 public class Online(HttpClient client, Func<string,string,string>? transform = null)
 {
     static string Link(Source src,string baseUrl,string link)
     {
-        if (string.IsNullOrWhiteSpace(link)) throw new InvalidDataException("书源缺少链接。");
+        if (!src.Runnable) throw new InvalidDataException(src.Report);
+        if (string.IsNullOrWhiteSpace(link) || link.Contains("{{") || link.Contains(",{") ||
+            link.Contains("@js:",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("链接为空或需要动态 URL 规则。");
         var origin = Transport.Https(src.Url);
         var target = Transport.Https(new Uri(Transport.Https(baseUrl),link).AbsoluteUri);
         if (origin.Authority != target.Authority) throw new InvalidDataException("书源指向其他站点，已停止。");
         return target.AbsoluteUri;
     }
-    async Task<AngleSharp.Html.Dom.IHtmlDocument> Page(Source src,string url,CancellationToken token)
+    async Task<string> Page(Source src,string url,CancellationToken token)
     {
         using var response = await client.GetAsync(Link(src,src.Url,url),HttpCompletionOption.ResponseHeadersRead,token);
-        return new HtmlParser().ParseDocument(await Transport.Text(response,token));
+        return await Transport.Text(response,token);
     }
     public async Task Test(Source src,CancellationToken token)
     {
-        using var page = await Page(src,src.Url,token);
-        if (page.Body == null) throw new InvalidDataException("书源首页没有正文。");
+        if (string.IsNullOrWhiteSpace(await Page(src,src.Url,token))) throw new InvalidDataException("书源首页为空。");
     }
-    static string Css(string s)
-    {
-        if (s.StartsWith("@css:",StringComparison.OrdinalIgnoreCase)) s=s[5..];
-        if (s.StartsWith("class.")) return "."+s[6..];
-        if (s.StartsWith("id.")) return "#"+s[3..];
-        if (s.StartsWith("tag.")) return s[4..];
-        return s;
-    }
-    string Field(IElement root,string rule)
-    {
-        if (rule == "") return "";
-        var parts = rule.Split("@js:",2);
-        var extract = Css(parts[0]);
-        int i = extract.LastIndexOf('@');
-        var attr = i<0 ? "text" : extract[(i+1)..];
-        var selector = i<0 ? extract : extract[..i];
-        var el = selector == "" ? root : root.QuerySelector(selector);
-        string val = (attr == "text" ? el?.TextContent : el?.GetAttribute(attr))?.Trim() ?? "";
-        if (parts.Length == 1) return val;
-        if (transform == null) throw new InvalidDataException("此规则需要脚本转换。");
-        return transform(val,parts[1]);
-    }
+    static string Expand(string raw,string query,int page=1)=>raw.Replace("{{key}}",Uri.EscapeDataString(query))
+        .Replace("{{page}}",page.ToString()).Replace("{{page-1}}",(page-1).ToString()).Replace("{{page+1}}",(page+1).ToString());
     public async Task<Result[]> Search(Source src,string query,CancellationToken token,string? category=null)
     {
-        var template = category ?? src.Rule("searchUrl");
-        var path = template.Replace("{{key}}",Uri.EscapeDataString(query)).Replace("{{page}}","1");
-        string url = Link(src,src.Url,path);
-        using var page = await Page(src,url,token);
-        string section = category == null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
-        string Rule(string key) => src.Rule(section,key);
-        return page.QuerySelectorAll(Css(Rule("bookList"))).Take(60)
-            .Select(e=>new Result(src,Field(e,Rule("name")),Field(e,Rule("author")),Link(src,url,Field(e,Rule("bookUrl")))))
-            .Where(x=>x.Name!="").ToArray();
+        var url=Link(src,src.Url,Expand(category??src.Rule("searchUrl"),query));
+        var text=await Page(src,url,token);
+        return await Task.Run(()=>{
+            using var page=new RulePage(text,transform);
+            string section=category==null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
+            string Rule(string key)=>src.Rule(section,key);
+            var matches=new List<Result>();
+            foreach(var e in page.Items(Rule("bookList")).Take(60)) {
+                token.ThrowIfCancellationRequested();
+                var title=e.Field(Rule("name"));
+                var href=e.Field(Rule("bookUrl"));
+                if(title.Length==0 || href.Length==0) continue;
+                matches.Add(new(src,title,e.Field(Rule("author")),Link(src,url,href)));
+            }
+            return matches.ToArray();
+        },token);
     }
     public async Task<Book> Details(Result match,CancellationToken token)
     {
-        var src = match.Source;
-        string toc = match.Link;
+        var src=match.Source;
+        string toc=match.Link;
         if (src.Rule("ruleBookInfo","tocUrl") is { Length: >0 } rule) {
-            using var info = await Page(src,match.Link,token);
-            toc = Link(src,match.Link,Field(info.Body!,rule));
+            using var info = new RulePage(await Page(src,match.Link,token),transform);
+            toc = Link(src,match.Link,info.Root.Field(rule));
         }
-        using var page = await Page(src,toc,token);
-        var chapters = page.QuerySelectorAll(Css(src.Rule("ruleToc","chapterList"))).Take(10000)
-            .Select(e=>new Chapter(Field(e,src.Rule("ruleToc","chapterName")),[],
-                Link(src,toc,Field(e,src.Rule("ruleToc","chapterUrl"))))).Where(c=>c.Title.Length>0).ToArray();
-        if (chapters.Length == 0) throw new InvalidDataException("没有匹配到目录，请检查规则。");
-        return new(Book.Key(match.Link),match.Name,match.Author,chapters,src.Url,match.Link);
+        var chapters=new List<Chapter>();
+        var seen=new HashSet<string>();
+        var fetched=new HashSet<string>();
+        while(fetched.Add(toc)) {
+            if(fetched.Count>12) throw new InvalidDataException("目录超过 12 页，已停止，未覆盖原目录。");
+            var text=await Page(src,toc,token);
+            using var page=new RulePage(text,transform);
+            string list=src.Rule("ruleToc","chapterList");
+            foreach(var item in page.Items(list.TrimStart('-','+'))) {
+                token.ThrowIfCancellationRequested();
+                string title=item.Field(src.Rule("ruleToc","chapterName")),href=item.Field(src.Rule("ruleToc","chapterUrl"));
+                if(title=="" || href=="") continue;
+                string url=Link(src,toc,href);
+                if(seen.Add(url)) chapters.Add(new(title,[],url));
+                if(chapters.Count>10000) throw new InvalidDataException("目录超过一万章。");
+            }
+            var next=page.Root.Field(src.Rule("ruleToc","nextTocUrl"));
+            if(string.IsNullOrEmpty(next)) break;
+            toc=Link(src,toc,next);
+        }
+        if(src.Rule("ruleToc","chapterList").StartsWith('-')) chapters.Reverse();
+        if(chapters.Count==0) throw new InvalidDataException("没有匹配到目录，请检查规则。");
+        return new(Book.Key(match.Link),match.Name,match.Author,chapters.ToArray(),src.Url,match.Link);
     }
     public async Task<Chapter> Load(Source src,Chapter chapter,CancellationToken token)
     {
-        using var page = await Page(src,chapter.Url,token);
-        var selector = Css(src.Rule("ruleContent","content")).Split('@')[0];
-        var root = page.QuerySelector(selector) ?? throw new InvalidDataException("正文规则没有匹配。");
-        var lines = Import.Body(root);
-        if (lines.Length == 0) throw new InvalidDataException("章节内容为空。");
-        return chapter with { Paragraphs=lines };
+        var lines=new List<string>();
+        string url=chapter.Url;
+        var seen=new HashSet<string>();
+        while(seen.Add(url)) {
+            if (seen.Count>12) throw new InvalidDataException("章节分页超过 12 页，未保存不完整的章节。");
+            using var page=new RulePage(await Page(src,url,token),transform);
+            var raw=page.Root.Field(src.Rule("ruleContent","content"),true);
+            var replacement=src.Rule("ruleContent","replaceRegex");
+            if(replacement!="") raw=RulePage.Replace(raw,replacement.TrimStart('#'));
+            if(raw.Length==0) throw new InvalidDataException("正文规则没有匹配。");
+            lines.AddRange(raw.Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
+                .SelectMany(Import.SplitLong));
+            string next=page.Root.Field(src.Rule("ruleContent","nextContentUrl"));
+            if(next=="") break;
+            url=Link(src,url,next);
+        }
+        if(lines.Count==0) throw new InvalidDataException("章节内容为空。");
+        return chapter with {Paragraphs=lines.ToArray()};
     }
 }

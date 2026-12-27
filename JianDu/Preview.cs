@@ -28,8 +28,12 @@ static class Preview
                         throw new Exception(page+" invalid target "+cell.Bounds);
                 }
                 report.Add($"{page} screen={window.Bounds} safeArea={table.AdjustedContentInset} font={UI.BodyFont.PointSize} visible={visible.Length}");
+                using var renderer=new UIGraphicsImageRenderer(window.Bounds.Size);
+                using var snapshot=renderer.CreateImage(_=>window.DrawViewHierarchy(window.Bounds,true));
+                using var data=snapshot.AsPNG() ?? throw new Exception("Missing PNG");
+                if(!data.Save(Path.Combine(root,page+".png"),true)) throw new Exception("Cannot save snapshot");
                 Report(page,string.Join("\n",report));
-                await Task.Delay(1600);
+                await Task.Delay(350);
             }
             await Verify("shelf");
             var sample=Book.Sample;
@@ -37,13 +41,16 @@ static class Preview
             nav.PushViewController(reader,false);
             await Verify("reader");
             var first=reader.TableView.VisibleCells[0];
-            if(first.AccessibilityCustomActions?.Length<3 || reader.ToolbarItems?.Length<2)
+            if(first.AccessibilityCustomActions is not {Length:>=3} || reader.ToolbarItems is not {Length:>=2})
                 throw new Exception("Missing reader controls");
             nav.PushViewController(Screens.Preferences(),false);
             await Verify("settings");
             nav.PopViewController(false);
             await Task.Delay(500);
             if(reader.TableView.VisibleCells.Length==0) throw new Exception("Return to reader failed");
+            nav.PopToRootViewController(false);
+            nav.PushViewController(Screens.Sources(),false);
+            await Verify("sources");
             Report("done",string.Join("\n",report));
         } catch(Exception ex) { Report("error",ex.ToString()); }
     }
