@@ -50,4 +50,4 @@
 
 安装 .NET 8 SDK 后在本目录运行 `dotnet run --project Checks/Checks.csproj`。该项目直接编译同一份核心源码，用本机 SQLite 和内存 HTTP 响应验证导书、存取、书源和同步。
 
-本次 Windows 检查中 24 项核心测试通过。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。尚未在 Mac 运行 iOS 工作负载构建、链接、签名或真机测试。真实站点兼容性和真实 WebDAV 服务待验。
+本次 Windows 检查中 24 项核心测试通过。使用 Roslyn 及 .NET 10、Microsoft.iOS 26.0.11017 参考程序集检查了全部应用 C# 源码，出现 3 条 CS1701 引用版本匹配警告，涉及 Microsoft.Data.Sqlite 和 SQLitePCLRaw 的较低目标框架。GitHub Actions 已在 macOS 上通过 Release 真机构建并生成未签名的 ARM64 IPA。待在 iPhone 上签名安装、验证旁白与动态字体。真实站点兼容性和真实 WebDAV 服务待验。

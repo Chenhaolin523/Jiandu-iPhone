@@ -145,7 +145,7 @@ class Reader : UITableViewController
         var cell=table.DequeueReusableCell("paragraph")??new UITableViewCell(UITableViewCellStyle.Default,"paragraph");
         var content=UI.Text(Lines[n]);
         content.TextProperties.Font=Screens.Option("font",3) switch {
-            1=>UIFont.PreferredTitle3,2=>UIFont.PreferredTitle2,_=>UIFont.PreferredBody
+            1=>UIFont.PreferredTitle3 ?? UI.BodyFont,2=>UIFont.PreferredTitle2 ?? UI.BodyFont,_=>UI.BodyFont
         };
         cell.ContentConfiguration=content;
         cell.IsAccessibilityElement=true;

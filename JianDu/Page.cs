@@ -4,6 +4,7 @@ using UniformTypeIdentifiers;
 
 static class UI
 {
+    public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17);
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
     public static void Say(string text) => UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
     public static void Push(this UIViewController owner,UIViewController next)
@@ -54,11 +55,11 @@ static class UI
     {
         var content = UIListContentConfiguration.SubtitleCellConfiguration;
         content.Text=title;
-        content.TextProperties.Font=UIFont.PreferredBody;
+        content.TextProperties.Font=BodyFont;
         content.TextProperties.NumberOfLines=0;
         content.TextProperties.AdjustsFontForContentSizeCategory=true;
         content.SecondaryText=detail;
-        content.SecondaryTextProperties.Font=UIFont.PreferredSubheadline;
+        content.SecondaryTextProperties.Font=UIFont.PreferredSubheadline ?? BodyFont;
         content.SecondaryTextProperties.NumberOfLines=0;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
         content.SecondaryTextProperties.Color=UIColor.Label;
@@ -107,8 +108,8 @@ class Page : UITableViewController
         var item=items[path.Row];
         var cell=table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice");
         var content=UI.Text(item.Name,item.Detail);
-        if (item.Heading) content.TextProperties.Font=UIFont.PreferredHeadline;
-        if (item.Cover is {Length:>0} cover && UIFont.PreferredBody.PointSize < 26) {
+        if (item.Heading) content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        if (item.Cover is {Length:>0} cover && UI.BodyFont.PointSize < 26) {
             using var data = NSData.FromArray(cover);
             content.Image=UIImage.LoadFromData(data);
             content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(48,64);

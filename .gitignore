@@ -1,4 +1,5 @@
 **/bin/
+/builds/
 **/obj/
 .DS_Store
 *.user
