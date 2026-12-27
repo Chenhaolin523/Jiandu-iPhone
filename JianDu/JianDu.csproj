@@ -3,8 +3,8 @@
     <TargetFramework>net10.0-ios</TargetFramework>
     <OutputType>Exe</OutputType>
     <SupportedOSPlatformVersion>16.0</SupportedOSPlatformVersion>
-    <ApplicationId>org.readbox.codex.jiandu</ApplicationId>
-    <ApplicationTitle>简读</ApplicationTitle>
+    <ApplicationId>com.chenhaolin.ReadingBox</ApplicationId>
+    <ApplicationTitle>ReadBox</ApplicationTitle>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <Nullable>enable</Nullable>

@@ -4,7 +4,7 @@ using UniformTypeIdentifiers;
 
 static class UI
 {
-    public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17);
+    public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
     public static void Say(string text) => UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
     public static void Push(this UIViewController owner,UIViewController next)
