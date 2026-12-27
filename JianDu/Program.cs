@@ -1,0 +1,74 @@
+using Foundation;
+using UIKit;
+using JavaScriptCore;
+using ReadBox;
+
+UIApplication.Main(args,null,typeof(App));
+
+[Register("App")]
+public class App : UIApplicationDelegate
+{
+    public override bool AccessibilityPerformMagicTap()=>State.MagicTap?.Invoke()??false;
+    public override UISceneConfiguration GetConfiguration(UIApplication app, UISceneSession session,
+        UISceneConnectionOptions options) => new("Reader", session.Role) {
+        DelegateClass = new ObjCRuntime.Class(typeof(ReaderScene))
+    };
+}
+
+[Register("ReaderScene")]
+public class ReaderScene : UIWindowSceneDelegate
+{
+    public override UIWindow? Window { get; set; }
+    public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions options)
+    {
+        Window = new UIWindow((UIWindowScene)scene);
+        try {
+            SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianDu");
+            Directory.CreateDirectory(dir);
+            State.DatabasePath=Path.Combine(dir,"library.sqlite");
+            State.Db = new Library(State.DatabasePath);
+            if (!State.Prefs.BoolForKey("initialized")) {
+                State.Db.Save(Book.Sample);
+                State.Prefs.SetBool(true,"initialized");
+            }
+            var tabs = new UITabBarController();
+            UINavigationController Tab(Page page,string icon) => new(page) {
+                TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon),0)
+            };
+            tabs.ViewControllers = [Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"safari"),
+                                    Tab(Screens.Settings(),"gearshape")];
+            Window.RootViewController = tabs;
+        } catch (Exception ex) {
+            Window.RootViewController = new UINavigationController(new Page("书库无法打开",p=>
+                p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
+        }
+        Window.MakeKeyAndVisible();
+    }
+}
+
+static class State
+{
+    public static string DatabasePath="";
+    public static Func<bool>? MagicTap;
+    public static Library Db = null!;
+    public static NSUserDefaults Prefs => NSUserDefaults.StandardUserDefaults;
+    public static readonly HttpClient Http = Transport.Client();
+    public static readonly Online Web = new(Http,Transform);
+    // Only bundled expressions run. A book source never supplies executable code.
+    static string Transform(string value,string rule)
+    {
+        var script = rule.Trim().TrimEnd(';') switch {
+            "result.trim()" => "(s => s.trim())",
+            "result.toLowerCase()" => "(s => s.toLowerCase())",
+            "result.toUpperCase()" => "(s => s.toUpperCase())",
+            "decodeURIComponent(result)" => "(s => decodeURIComponent(s))",
+            _ => throw new InvalidDataException("此书源需要未支持的脚本。")
+        };
+        using var context = new JSContext();
+        using var function = context.EvaluateScript(script);
+        using var input = JSValue.From(value,context);
+        using var output = function.Call([input]);
+        return context.Exception == null ? output.ToString() : throw new InvalidDataException("书源字段转换失败。");
+    }
+}

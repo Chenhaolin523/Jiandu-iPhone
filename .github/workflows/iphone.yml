@@ -1,0 +1,65 @@
+name: JianDu iPhone
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode and locate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f JianDu/JianDu.csproj ]]; then
+            unzip -q JianDu-iOS-source.zip -d "$RUNNER_TEMP/jiandu-source"
+            root="$RUNNER_TEMP/jiandu-source/Codex-iOS"
+          else
+            root="$GITHUB_WORKSPACE"
+          fi
+          test -f "$root/JianDu/JianDu.csproj"
+          echo "APP_ROOT=$root" >> "$GITHUB_ENV"
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          echo '{"sdk":{"version":"10.0.401","rollForward":"disable"}}' > "$root/global.json"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.401'
+      - name: Compile iPhone Release without an Apple signing identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_ROOT"
+          dotnet --version
+          dotnet workload install ios --version 10.0.401
+          dotnet build JianDu/JianDu.csproj -f net10.0-ios -c Release -r ios-arm64 \
+            -p:EnableCodeSigning=false -p:CodesignRequireProvisioningProfile=false \
+            -p:BuildIpa=false -p:ArchiveOnBuild=false
+      - name: Package the device app
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$APP_ROOT/JianDu/bin/Release/net10.0-ios/ios-arm64/JianDu.app"
+          test -f "$app/Info.plist"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          test -x "$app/$exe"
+          xcrun lipo "$app/$exe" -verify_arch arm64
+          xcrun vtool -show-build "$app/$exe" | grep -E 'platform[[:space:]]+IOS[[:space:]]*$'
+          cd "$RUNNER_TEMP"
+          mkdir -p Payload
+          ditto "$app" Payload/JianDu.app
+          /usr/bin/zip -qry JianDu-unsigned.ipa Payload
+          unzip -tq JianDu-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JianDu-iPhone
+          path: ${{ runner.temp }}/JianDu-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0

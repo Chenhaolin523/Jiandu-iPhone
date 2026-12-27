@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <Import Project="../JianDu/Core.props"/>
+  <ItemGroup>
+    <Compile Include="../JianDu/Core/*.cs" />
+    <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11"/>
+  </ItemGroup>
+</Project>
