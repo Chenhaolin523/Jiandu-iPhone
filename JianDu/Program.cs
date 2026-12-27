@@ -45,7 +45,8 @@ public class ReaderScene : UIWindowSceneDelegate
                 p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
         }
         Window.MakeKeyAndVisible();
-        if(options.UrlContexts.Count>0) BeginInvokeOnMainThread(()=>OpenUrlContexts(scene,options.UrlContexts));
+        if(options?.UrlContexts is {Count:>0} incoming)
+            BeginInvokeOnMainThread(()=>OpenUrlContexts(scene,incoming));
 #if READBOX_PREVIEW
         if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review")) Preview.Run(Window);
 #endif
@@ -53,7 +54,7 @@ public class ReaderScene : UIWindowSceneDelegate
 
     public override void OpenUrlContexts(UIScene scene,NSSet<UIOpenUrlContext> contexts)
     {
-        if(Window?.RootViewController is not UITabBarController tabs ||
+        if(contexts is not {Count:>0} || Window?.RootViewController is not UITabBarController tabs ||
             tabs.ViewControllers?[0] is not UINavigationController nav ||
             nav.ViewControllers?.FirstOrDefault() is not Page shelf) return;
         var urls=contexts.ToArray<UIOpenUrlContext>().Select(c=>c.Url).Where(u=>u.IsFileUrl && u.Path!=null).ToArray();
