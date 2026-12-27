@@ -36,10 +36,10 @@ public static class Backup
         using var zip=ZipFile.OpenRead(path);
         var result=new List<SavedBook>();
         long remaining=TotalLimit;
-        if (zip.Entries.Count is 0 or >2000) throw new InvalidDataException("请提供简读书架备份。");
+        if (zip.Entries.Count is 0 or >2000) throw new InvalidDataException("请提供 ReadBox 书架备份。");
         foreach(var entry in zip.Entries) {
             if (!entry.FullName.StartsWith("jiandu/1/",StringComparison.Ordinal) ||
-                entry.Length>BookLimit || (remaining-=entry.Length)<0) throw new InvalidDataException("不是支持的简读备份。");
+                entry.Length>BookLimit || (remaining-=entry.Length)<0) throw new InvalidDataException("无法识别此 ReadBox 备份。");
             using var input=entry.Open();
             var bytes=new byte[entry.Length]; input.ReadExactly(bytes);
             if(input.ReadByte()!=-1) throw new InvalidDataException("备份长度异常。");

@@ -14,7 +14,7 @@ public record Book(string Id, string Title, string Author, Chapter[] Chapters,
                    string Source = "", string Url = "", byte[]? Cover = null)
 {
     public static string Key(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    public static Book Sample => new("demo1", "岛上来信", "简读示例", [
+    public static Book Sample => new("demo1", "岛上来信", "ReadBox 示例", [
         new("第一章 早班船", ["六点一刻，船还没来，码头的小店已经开门了。",
             "店主在门边摆了两把椅子。一把给自己，另一把留给每天来听天气预报的邮递员。",
             "今天邮递员带来一封信。信封上只写了五个字，寄给守灯人。"]),
@@ -62,7 +62,7 @@ public static class Import
             var line = raw.Trim();
             if (line.Length == 0) continue;
             if (line.Length <= 75 && Regex.IsMatch(line,
-                @"^(第[零〇一二三四五六七八九十百千万两\d]+[卷章节回部篇]|Chapter\s+\d+\b|序章|尾声|楔子)", RegexOptions.IgnoreCase)) {
+                @"^(?:[【\[（(「《]?\s*(?:第[零〇一二三四五六七八九十百千万两\d]+[卷章节回部篇]|Chapter\s+\d+\b|序章|尾声|楔子)|\d{3,5}(?:[、.．]\s*|\s+)\S.{0,32}$)", RegexOptions.IgnoreCase)) {
                 Save();
                 title = line;
             } else lines.AddRange(SplitLong(line));
@@ -133,20 +133,46 @@ public static class Import
         var doc = Xml(opf);
         var items = doc.Descendants().Where(x => x.Name.LocalName == "item" && x.Attribute("id") != null)
             .ToDictionary(x => (string)x.Attribute("id")!);
-        string Resolve(XElement item) {
-            var uri = new Uri(new Uri("https://archive.invalid/" + opf), (string?)item.Attribute("href") ?? "");
+        string Resolve(XElement item)=>Relative(opf,(string?)item.Attribute("href")??"");
+        string Relative(string file,string href) {
+            var uri = new Uri(new Uri("https://archive.invalid/" + file),href);
             if (uri.Host != "archive.invalid") throw new InvalidDataException("不能读取外部 EPUB 资源。");
             return Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
         }
         string Meta(string key) => doc.Descendants().FirstOrDefault(x => x.Name.LocalName == key)?.Value.Trim() ?? "";
+        var titles=new Dictionary<string,string>();
+        var navigation=items.Values.Where(x=>((string?)x.Attribute("properties"))?.Split(' ').Contains("nav")==true ||
+            (string?)x.Attribute("media-type")=="application/x-dtbncx+xml")
+            .OrderByDescending(x=>x.Attribute("properties")!=null).Take(2);
+        foreach(var toc in navigation) {
+            try {
+                string file=Resolve(toc);
+                var xml=Xml(file);
+                void Add(string? href,string? label) {
+                    if(!string.IsNullOrWhiteSpace(href) && !string.IsNullOrWhiteSpace(label) &&
+                        Uri.TryCreate(href,UriKind.Relative,out _)) titles.TryAdd(Relative(file,href),label.Trim());
+                }
+                var menu=xml.Descendants().FirstOrDefault(x=>x.Name.LocalName=="nav" &&
+                    x.Attributes().Any(a=>a.Name.LocalName=="type" && a.Value.Split(' ').Contains("toc")))
+                    ?? xml.Descendants().FirstOrDefault(x=>x.Name.LocalName=="nav");
+                if(menu!=null) foreach(var a in menu.Descendants().Where(e=>e.Name.LocalName=="a"))
+                    Add((string?)a.Attribute("href"),a.Value);
+                foreach(var point in xml.Descendants().Where(x=>x.Name.LocalName=="navPoint"))
+                    Add((string?)point.Elements().FirstOrDefault(x=>x.Name.LocalName=="content")?.Attribute("src"),
+                        point.Elements().FirstOrDefault(x=>x.Name.LocalName=="navLabel")?.Value);
+            } catch(XmlException) { /* Optional, fall back to spine headings. */ }
+            catch(UriFormatException) {}
+            catch(InvalidDataException) when(remaining>=0) {}
+        }
         var parser = new HtmlParser();
         var chapters = new List<Chapter>();
         foreach (var entry in doc.Descendants().Where(x => x.Name.LocalName == "itemref")) {
             if (!items.TryGetValue((string?)entry.Attribute("idref") ?? "", out var item)) continue;
             if ((string?)item.Attribute("media-type") is not ("application/xhtml+xml" or "text/html")) continue;
-            using var page = parser.ParseDocument(Encoding.UTF8.GetString(ReadEntry(Resolve(item))));
+            var file=Resolve(item);
+            using var page = parser.ParseDocument(Encoding.UTF8.GetString(ReadEntry(file)));
             if (page.Body == null) continue;
-            string title = page.QuerySelector("h1,h2,h3")?.TextContent.Trim() ?? page.Title?.Trim() ?? "";
+            string title=titles.GetValueOrDefault(file) ?? page.QuerySelector("h1,h2,h3")?.TextContent.Trim() ?? page.Title?.Trim() ?? "";
             var body = Body(page.Body);
             if (body.Length > 1 && body[0] == title) body = body[1..];
             if (body.Length > 0) chapters.Add(new(title.Length > 0 ? title : $"第 {chapters.Count + 1} 节", body));
@@ -154,6 +180,9 @@ public static class Import
         if (chapters.Count == 0) throw new InvalidDataException("未找到可阅读的 EPUB 文字，请使用无加密的文字版。");
         byte[]? cover = null;
         var coverItem = items.Values.FirstOrDefault(x => ((string?)x.Attribute("properties"))?.Contains("cover-image") == true);
+        var coverId=(string?)doc.Descendants().FirstOrDefault(x=>x.Name.LocalName=="meta" &&
+            (string?)x.Attribute("name")=="cover")?.Attribute("content");
+        if(coverItem==null && coverId!=null) items.TryGetValue(coverId,out coverItem);
         if (coverItem != null && zip.GetEntry(Resolve(coverItem))?.Length <= 1024 * 1024)
             cover = ReadEntry(Resolve(coverItem));
         return new(id, Meta("title") is { Length: > 0 } titleText ? titleText : name, Meta("creator"), chapters.ToArray(), Cover: cover);

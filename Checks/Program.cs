@@ -24,6 +24,7 @@ void Check(bool pass,string name)
 }
 var dir=Directory.CreateTempSubdirectory("readbox-check-");
 try {
+    await RegressionChecks.Run(dir.FullName,Check);
     var samples = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../Samples"));
     var longBook=Import.Read(Path.Combine(samples,"长文测试.txt"));
     Check(longBook.Chapters.Length==4 && longBook.Chapters.All(c=>c.Paragraphs.Length==42),"随附 TXT 章节和段落数");

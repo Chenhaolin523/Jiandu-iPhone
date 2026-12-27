@@ -7,8 +7,13 @@ namespace ReadBox;
 
 public static class Transport
 {
-    public static HttpClient Client() => new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(20) };
+    static Transport()=>Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    public static HttpClient Client() {
+        var client=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
+            { Timeout=TimeSpan.FromSeconds(20) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ReadBox/1.0 (iOS)");
+        return client;
+    }
     public static Uri Https(string url)
     {
         if (!Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.Scheme != "https" || uri.UserInfo.Length != 0)
@@ -19,12 +24,22 @@ public static class Transport
     {
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024);
+        var bytes=await response.Content.ReadAsByteArrayAsync(token);
+        string? charset=response.Content.Headers.ContentType?.CharSet?.Trim('"','\'');
+        if(string.IsNullOrWhiteSpace(charset) && response.Content.Headers.ContentType?.MediaType!="application/json") {
+            var prefix=Encoding.ASCII.GetString(bytes,0,Math.Min(4096,bytes.Length));
+            charset=System.Text.RegularExpressions.Regex.Match(prefix,
+                """(?i)<meta\b[^>]*?\bcharset\s*=\s*["']?([\w.-]+)""",System.Text.RegularExpressions.RegexOptions.None,TimeSpan.FromMilliseconds(100)).Groups[1].Value;
+        }
+        if(charset?.ToLowerInvariant() is "gbk" or "gb2312" or "gb_2312-80" or "gb18030" or "cp936")
+            return Encoding.GetEncoding(54936).GetString(bytes);
         return await response.Content.ReadAsStringAsync(token);
     }
 }
 
 public sealed class Dav(HttpClient client)
 {
+    public bool DownloadOnly {get;private set;}
     public static Snapshot Merge(Snapshot a, Snapshot b)
     {
         if (a.Version != 1 || b.Version != 1) throw new InvalidDataException("不支持此进度文件版本。");
@@ -40,6 +55,7 @@ public sealed class Dav(HttpClient client)
     }
     public async Task<Snapshot> Sync(Snapshot local,string folder,string user,string password,CancellationToken token)
     {
+        DownloadOnly=false;
         var dir = Transport.Https(folder.TrimEnd('/') + "/");
         if (dir.Query != "" || dir.Fragment != "") throw new InvalidDataException("请填写 WebDAV 文件夹地址。");
         var file = new Uri(dir,"jiandu-codex-progress-v1.json");
@@ -58,8 +74,10 @@ public sealed class Dav(HttpClient client)
             var remote = JsonSerializer.Deserialize(await Transport.Text(response,token),ModelJson.Default.Snapshot)
                 ?? throw new InvalidDataException("远端进度为空。");
             merged = Merge(local,remote);
-            if (response.Headers.ETag is not { IsWeak:false } tag)
-                throw new InvalidDataException("服务器缺少强 ETag，已取消同步以免覆盖其他设备的修改。");
+            if (response.Headers.ETag is not { IsWeak:false } tag || tag.Tag=="*") {
+                DownloadOnly=true;
+                return merged;
+            }
             put.Headers.IfMatch.Add(tag);
         }
         var data = JsonSerializer.Serialize(merged,ModelJson.Default.Snapshot);
@@ -77,6 +95,12 @@ public record Result(Source Source,string Name,string Author,string Link);
 
 public class Online(HttpClient client, Func<string,string,string>? transform = null)
 {
+    static bool SameSite(Uri origin,Uri target) {
+        if(origin.Port!=target.Port) return false;
+        if(origin.IdnHost==target.IdnHost) return true;
+        if(origin.HostNameType!=UriHostNameType.Dns || target.HostNameType!=UriHostNameType.Dns) return false;
+        return "www."+origin.IdnHost==target.IdnHost || origin.IdnHost=="www."+target.IdnHost;
+    }
     static string Link(Source src,string baseUrl,string link)
     {
         if (!src.Runnable) throw new InvalidDataException(src.Report);
@@ -85,24 +109,32 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
             throw new InvalidDataException("链接为空或需要动态 URL 规则。");
         var origin = Transport.Https(src.Url);
         var target = Transport.Https(new Uri(Transport.Https(baseUrl),link).AbsoluteUri);
-        if (origin.Authority != target.Authority) throw new InvalidDataException("书源指向其他站点，已停止。");
+        if (!SameSite(origin,target)) throw new InvalidDataException("书源指向其他站点，已停止。");
         return target.AbsoluteUri;
     }
-    async Task<string> Page(Source src,string url,CancellationToken token)
+    async Task<(string Text,string Url)> Page(Source src,string url,CancellationToken token)
     {
-        using var response = await client.GetAsync(Link(src,src.Url,url),HttpCompletionOption.ResponseHeadersRead,token);
-        return await Transport.Text(response,token);
+        string current=Link(src,src.Url,url);
+        for(int hop=0;hop<=5;hop++) {
+            using var response=await client.GetAsync(current,HttpCompletionOption.ResponseHeadersRead,token);
+            if((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is {} location) {
+                current=Link(src,current,location.OriginalString);
+                continue;
+            }
+            return (await Transport.Text(response,token),current);
+        }
+        throw new InvalidDataException("书源重定向过多。");
     }
     public async Task Test(Source src,CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(await Page(src,src.Url,token))) throw new InvalidDataException("书源首页为空。");
+        if (string.IsNullOrWhiteSpace((await Page(src,src.Url,token)).Text)) throw new InvalidDataException("书源首页为空。");
     }
     static string Expand(string raw,string query,int page=1)=>raw.Replace("{{key}}",Uri.EscapeDataString(query))
         .Replace("{{page}}",page.ToString()).Replace("{{page-1}}",(page-1).ToString()).Replace("{{page+1}}",(page+1).ToString());
     public async Task<Result[]> Search(Source src,string query,CancellationToken token,string? category=null)
     {
         var url=Link(src,src.Url,Expand(category??src.Rule("searchUrl"),query));
-        var text=await Page(src,url,token);
+        var (text,finalUrl)=await Page(src,url,token);
         return await Task.Run(()=>{
             using var page=new RulePage(text,transform);
             string section=category==null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
@@ -113,7 +145,7 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
                 var title=e.Field(Rule("name"));
                 var href=e.Field(Rule("bookUrl"));
                 if(title.Length==0 || href.Length==0) continue;
-                matches.Add(new(src,title,e.Field(Rule("author")),Link(src,url,href)));
+                matches.Add(new(src,title,e.Field(Rule("author")),Link(src,finalUrl,href)));
             }
             return matches.ToArray();
         },token);
@@ -123,16 +155,18 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         var src=match.Source;
         string toc=match.Link;
         if (src.Rule("ruleBookInfo","tocUrl") is { Length: >0 } rule) {
-            using var info = new RulePage(await Page(src,match.Link,token),transform);
-            toc = Link(src,match.Link,info.Root.Field(rule));
+            var detail=await Page(src,match.Link,token);
+            using var info = new RulePage(detail.Text,transform);
+            toc = Link(src,detail.Url,info.Root.Field(rule));
         }
         var chapters=new List<Chapter>();
         var seen=new HashSet<string>();
         var fetched=new HashSet<string>();
         while(fetched.Add(toc)) {
             if(fetched.Count>12) throw new InvalidDataException("目录超过 12 页，已停止，未覆盖原目录。");
-            var text=await Page(src,toc,token);
-            using var page=new RulePage(text,transform);
+            var result=await Page(src,toc,token);
+            toc=result.Url;
+            using var page=new RulePage(result.Text,transform);
             string list=src.Rule("ruleToc","chapterList");
             foreach(var item in page.Items(list.TrimStart('-','+'))) {
                 token.ThrowIfCancellationRequested();
@@ -157,7 +191,9 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         var seen=new HashSet<string>();
         while(seen.Add(url)) {
             if (seen.Count>12) throw new InvalidDataException("章节分页超过 12 页，未保存不完整的章节。");
-            using var page=new RulePage(await Page(src,url,token),transform);
+            var result=await Page(src,url,token);
+            url=result.Url;
+            using var page=new RulePage(result.Text,transform);
             var raw=page.Root.Field(src.Rule("ruleContent","content"),true);
             var replacement=src.Rule("ruleContent","replaceRegex");
             if(replacement!="") raw=RulePage.Replace(raw,replacement.TrimStart('#'));

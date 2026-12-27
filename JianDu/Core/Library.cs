@@ -10,6 +10,7 @@ public record Entry(string Id, string Title, string Author, string Group, int Co
 public record Progress(string Id, Position At, Mark[] Marks);
 public record Snapshot(int Version, Progress[] Books);
 [JsonSerializable(typeof(Book))]
+[JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(Snapshot))]
 internal partial class ModelJson : JsonSerializerContext { }
 
@@ -18,12 +19,15 @@ public sealed class Library : IDisposable
     readonly SqliteConnection db;
     public Library(string path)
     {
-        db = new(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        db = new(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 5 }.ToString());
         db.Open();
+        Run("PRAGMA busy_timeout=5000");
+        if(path!=":memory:") Run("PRAGMA journal_mode=WAL");
         Run("""
         CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,title TEXT,author TEXT,grp TEXT DEFAULT '',
           count INTEGER,chapter INTEGER DEFAULT 0,rownum INTEGER DEFAULT 0,modified INTEGER DEFAULT 0,
           seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB);
+        CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
         """);
@@ -54,10 +58,19 @@ public sealed class Library : IDisposable
         Run("BEGIN IMMEDIATE");
         try { body(); Run("COMMIT"); } catch { Run("ROLLBACK"); throw; }
     }
-    public void Save(Book book)
+    public void Save(Book book)=>Atomic(()=>SaveCore(book));
+    // Old databases still carry inline text. New writes store the index and chapter bodies separately.
+    void SaveCore(Book book)
     {
         if (book.Chapters.Length == 0) throw new InvalidDataException("目录为空。");
-        var data = JsonSerializer.SerializeToUtf8Bytes(book with { Cover = null }, ModelJson.Default.Book);
+        var index=book.Chapters.Select(c=>c with { Paragraphs=[] }).ToArray();
+        var data=JsonSerializer.SerializeToUtf8Bytes(book with {Cover=null,Chapters=index},ModelJson.Default.Book);
+        for(int i=0;i<index.Length;i++) {
+            var part=book.Chapters[i];
+            if(part.Paragraphs.Length!=0) SaveChapter(book.Id,i,part);
+            else if(book.Source=="") throw new InvalidDataException("本地章节为空。");
+        }
+        Run("DELETE FROM chapter_text WHERE id=@p0 AND idx>=@p1",book.Id,index.Length);
         Run("""
             INSERT INTO books(id,title,author,count,cover,source,body) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)
             ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,count=excluded.count,
@@ -67,8 +80,27 @@ public sealed class Library : IDisposable
     public List<Entry> Shelf() => Rows("SELECT id,title,author,grp,count,chapter,rownum,modified,seconds,cover,source FROM books ORDER BY modified DESC,title",
         r => new Entry(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
             new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.IsDBNull(9)? null : (byte[])r[9],r.GetString(10)));
-    public Book Open(string id) => Rows("SELECT body FROM books WHERE id=@p0",
-        r => JsonSerializer.Deserialize((byte[])r[0], ModelJson.Default.Book)!,id).Single();
+    public void SaveChapter(string id,int index,Chapter chapter)
+    {
+        if(chapter.Paragraphs.Length==0) throw new InvalidDataException("章节为空。");
+        var data=JsonSerializer.SerializeToUtf8Bytes(chapter.Paragraphs,ModelJson.Default.StringArray);
+        Run("INSERT OR REPLACE INTO chapter_text(id,idx,url,body) VALUES(@p0,@p1,@p2,@p3)",id,index,chapter.Url,data);
+    }
+    public string[]? ReadChapter(string id,int index,string url)=>Rows(
+        "SELECT body FROM chapter_text WHERE id=@p0 AND idx=@p1 AND url=@p2",
+        r=>JsonSerializer.Deserialize((byte[])r[0],ModelJson.Default.StringArray),id,index,url).SingleOrDefault();
+    public Book Open(string id,bool includeText=true)
+    {
+        var book=Rows("SELECT body FROM books WHERE id=@p0",
+            r=>JsonSerializer.Deserialize((byte[])r[0],ModelJson.Default.Book)!,id).Single();
+        if(includeText) Rows("SELECT idx,url,body FROM chapter_text WHERE id=@p0",r=>{
+            int i=r.GetInt32(0);
+            if(i>=0 && i<book.Chapters.Length && book.Chapters[i].Url==r.GetString(1))
+                book.Chapters[i]=book.Chapters[i] with {Paragraphs=JsonSerializer.Deserialize((byte[])r[2],ModelJson.Default.StringArray)!};
+            return i;
+        },id);
+        return book;
+    }
     public void Group(string id,string group) => Run("UPDATE books SET grp=@p1 WHERE id=@p0",id,group.Trim());
     public void Move(string id,int chapter,int row) => Set(id,new(chapter,row,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
     void Set(string id, Position p) => Run("UPDATE books SET chapter=@p1,rownum=@p2,modified=@p3 WHERE id=@p0",id,p.Chapter,p.Row,p.Modified);
@@ -79,6 +111,7 @@ public sealed class Library : IDisposable
         r=>new Mark(r.GetInt32(0),r.GetInt32(1),r.GetString(2)),id);
     public void Delete(string id) => Atomic(()=> {
         Run("DELETE FROM marks WHERE id=@p0",id);
+        Run("DELETE FROM chapter_text WHERE id=@p0",id);
         Run("DELETE FROM books WHERE id=@p0",id);
     });
     public List<Source> Sources() => Rows("SELECT json FROM sources ORDER BY url",r=>Source.Parse(r.GetString(0)).Single());
@@ -106,7 +139,7 @@ public sealed class Library : IDisposable
             foreach(var item in items) {
                 string id=item.Book.Id;
                 if(!ids.Add(id)) continue;
-                Save(item.Book);
+                SaveCore(item.Book);
                 Group(id,item.Group);
                 Set(id,item.At);
                 Count(id,item.Seconds);

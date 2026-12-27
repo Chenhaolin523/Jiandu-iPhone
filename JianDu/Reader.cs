@@ -9,10 +9,10 @@ sealed class SpeechEvents(Action<AVSpeechUtterance> finished) : AVSpeechSynthesi
     public override void DidFinishSpeechUtterance(AVSpeechSynthesizer s,AVSpeechUtterance u) => finished(u);
 }
 
-class Reader : UITableViewController
+partial class Reader : UITableViewController
 {
     readonly Book book;
-    readonly AVSpeechSynthesizer synth=new();
+    AVSpeechSynthesizer? synth;
     readonly SpeechEvents events;
     readonly UIBarButtonItem play;
     readonly List<NSObject> observers=[];
@@ -57,7 +57,6 @@ class Reader : UITableViewController
                 if(!active) return;
                 UI.Layout(TableView);
                 Arrange();
-                TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
                 TableView.ReloadData();
                 Reveal(current==null);
             } finally {reflowing=false;}
@@ -71,12 +70,11 @@ class Reader : UITableViewController
         this.row=Math.Clamp(row,0,Lines.Length-1);
         HidesBottomBarWhenPushed=true;
         events=new SpeechEvents(u=>BeginInvokeOnMainThread(()=> {
-            if (current?.Handle!=u.Handle || !active) return;
+            if (current?.Handle!=u.Handle || !active || paused) return;
             if(row+1<Lines.Length) Speak(row+1);
             else if(chapter+1<book.Chapters.Length) Change(chapter+1,0,true);
             else { Stop(); UI.Say("已读完全书"); }
         }));
-        synth.Delegate=events;
         play=new("朗读",UIBarButtonItemStyle.Plain,(_,_)=>Toggle());
         NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,Choose)));
         NavigationItem.BackButtonTitle="正文";
@@ -93,8 +91,9 @@ class Reader : UITableViewController
         p.Work("正在打开章节",async ct=>{
             await Screens.EnsureChapter(book,c,ct);
             ct.ThrowIfCancellationRequested();
+            if(p.NavigationController is not {} nav || nav.TopViewController!=p || NavigationController!=nav) return;
             chapter=c;row=Math.Clamp(r,0,Lines.Length-1);
-            p.NavigationController!.PopToViewController(this,UI.Animate);
+            nav.PopToViewController(this,UI.Animate);
         });
     }
     public override void ViewWillAppear(bool animated)
@@ -121,7 +120,7 @@ class Reader : UITableViewController
         });
         TableView.SetAccessibilityCustomRotors([bookmarkRotor]);
         TableView.RowHeight=UITableView.AutomaticDimension;
-        TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
+        TableView.PagingEnabled=false;
         UpdatePage();
     }
     void UpdatePage()
@@ -138,6 +137,7 @@ class Reader : UITableViewController
     {
         base.ViewDidAppear(animated);
         active=true;
+        ObserveAudio();
         State.MagicTap=()=> {
             if(!active || PresentedViewController!=null) return false;
             Toggle();return true;
@@ -148,17 +148,18 @@ class Reader : UITableViewController
         var nc=NSNotificationCenter.DefaultCenter;
         observers.Add(UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>Reflow()));
         observers.Add(nc.AddObserver(UIView.SwitchControlStatusDidChangeNotification,_=>Reflow()));
-        observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>{
-            TableView.PagingEnabled=Paged&&!UIAccessibility.IsVoiceOverRunning;
-        }));
+        observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.ElementFocusedNotification,n=>{
             if (!reflowing && current==null && n.UserInfo?[UIView.FocusedElementKey] is UITableViewCell cell &&
                 TableView.IndexPathForCell(cell) is { } index) Save(index.Row);
         }));
         observers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=> {
-            RecordTime(); Stop();
+            RecordTime();
         }));
-        observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>started=Environment.TickCount64));
+        observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
+            started=Environment.TickCount64;
+            if(current!=null && !Expired()) Reveal(false);
+        }));
     }
     public override void ViewWillDisappear(bool animated)
     {
@@ -166,6 +167,7 @@ class Reader : UITableViewController
         State.MagicTap=null;
         loading?.Cancel();
         Stop();
+        if(synth!=null) {synth.Delegate=null;synth.Dispose();synth=null;}
         RecordTime();
         foreach(var obs in observers) {NSNotificationCenter.DefaultCenter.RemoveObserver(obs);obs.Dispose();}
         observers.Clear();
@@ -181,6 +183,28 @@ class Reader : UITableViewController
         if (n<0 || n>=Lines.Length || (n==row && !force)) return;
         row=n; Db.Move(book.Id,chapter,n);
     }
+    double dragStart;
+    [Export("scrollViewWillBeginDragging:")]
+    public void BeginDrag(UIScrollView view)=>dragStart=view.ContentOffset.Y;
+    [Export("scrollViewWillEndDragging:withVelocity:targetContentOffset:")]
+    public void EndDrag(UIScrollView view,CoreGraphics.CGPoint velocity,ref CoreGraphics.CGPoint target)
+    {
+        if(!Paged || UIAccessibility.IsVoiceOverRunning || current!=null) return;
+        var inset=view.AdjustedContentInset;
+        double height=view.Bounds.Height-inset.Top-inset.Bottom;
+        double start=dragStart+inset.Top;
+        double delta=target.Y-dragStart;
+        if(height<120 || Math.Abs(delta)<15) return;
+        // Prefer a complete paragraph at the top. Keep overlapping lines for a paragraph taller than the screen.
+        double distance=Math.Max(height/2,height-Math.Max(60,UI.BodyFont.LineHeight*3));
+        double wanted=Math.Clamp(start+Math.Sign(delta)*distance,0,Math.Max(0,view.ContentSize.Height-height));
+        if(wanted>0 && TableView.IndexPathForRowAtPoint(new CoreGraphics.CGPoint(view.Bounds.Width/2,wanted)) is {} path) {
+            var rect=TableView.RectForRowAtIndexPath(path);
+            double boundary=delta>0?rect.Y:rect.Y+rect.Height;
+            if(Math.Abs(boundary-start)>height*.25 && Math.Sign(boundary-start)==Math.Sign(delta)) wanted=boundary;
+        }
+        target=new CoreGraphics.CGPoint(target.X,wanted-inset.Top);
+    }
     [Export("scrollViewDidEndDecelerating:")]
     public void ScrollEnd(UIScrollView view)=>RememberScroll();
     [Export("scrollViewDidEndDragging:willDecelerate:")]
@@ -192,9 +216,12 @@ class Reader : UITableViewController
     }
     void Reveal(bool focus)
     {
-        if(focus && row==0 && !UIAccessibility.IsVoiceOverRunning) {
+        if(focus && row==0) {
             TableView.LayoutIfNeeded();
             TableView.SetContentOffset(new CoreGraphics.CGPoint(0,-TableView.AdjustedContentInset.Top),false);
+            TableView.LayoutIfNeeded();
+            if(UIAccessibility.IsVoiceOverRunning && TableView.GetHeaderView(0) is {} heading)
+                UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,heading);
         }
         else if(focus) UI.Focus(TableView,row);
         else TableView.ScrollToRow(NSIndexPath.FromRowSection(row,0),UITableViewScrollPosition.Middle,false);
@@ -225,9 +252,9 @@ class Reader : UITableViewController
         cell.ContentConfiguration=content;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityIdentifier=$"reader.chapter.{chapter}.paragraph.{n}";
-        cell.AccessibilityTraits=UIAccessibilityTrait.Button;
+        cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
         cell.AccessibilityLabel=Lines[n];
-        cell.AccessibilityHint="打开朗读和书签操作";
+        cell.AccessibilityHint=null;
         Configure(cell,n);
         return cell;
     }
@@ -297,12 +324,13 @@ class Reader : UITableViewController
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         try {
-            if (book.Chapters[c].Paragraphs.Length==0) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
+            if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0 && !listening) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
             await Screens.EnsureChapter(book,c,task.Token);
             if(!active || task.IsCancellationRequested || (listening && current==null)) return;
+            if(listening && Expired()) return;
             chapter=c;row=n;
             UpdatePage();
-            if(listening) Speak(n);
+            if(listening && !paused) Speak(n,announceChapter:true);
         } catch(Exception ex) {
             Stop();
             if(active) this.Notice("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);
@@ -318,40 +346,4 @@ class Reader : UITableViewController
     [Export("readBoxSpeech:")] public void KeyboardSpeech(UIKeyCommand cmd)=>Toggle();
     [Export("readBoxPrevious:")] public void KeyboardPrevious(UIKeyCommand cmd)=>Change(chapter-1,0);
     [Export("readBoxNext:")] public void KeyboardNext(UIKeyCommand cmd)=>Change(chapter+1,0);
-    void Toggle()
-    {
-        if(loading!=null) { Stop();loading.Cancel();return; }
-        if(current==null){Start(row);return;}
-        if(paused) {
-            if(synth.ContinueSpeaking()){paused=false;play.Title="暂停";}
-            else Start(row);
-        } else if(synth.PauseSpeaking(AVSpeechBoundary.Immediate)) {
-            paused=true;play.Title="继续";
-        } else Stop();
-    }
-    void Start(int n)
-    {
-        Stop();
-        int minutes=Screens.Minutes[Screens.Option("sleep",Screens.Minutes.Length)];
-        if(minutes>0) sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(minutes),_=>{Stop();UI.Say("定时已结束");});
-        Speak(n);
-    }
-    void Speak(int n)
-    {
-        Save(n);
-        if(!UIAccessibility.IsVoiceOverRunning) Reveal(false);
-        var u=AVSpeechUtterance.FromString(Lines[n]);
-        u.Voice=AVSpeechSynthesisVoice.FromLanguage("zh-CN");
-        u.Rate=AVSpeechUtterance.DefaultSpeechRate*Screens.Speeds[Screens.Option("speed",Screens.Speeds.Length)];
-        current=u;
-        play.Title="暂停";
-        synth.SpeakUtterance(u);
-    }
-    void Stop()
-    {
-        sleep?.Invalidate();sleep?.Dispose();sleep=null;
-        current=null;paused=false;
-        synth.StopSpeaking(AVSpeechBoundary.Immediate);
-        play.Title="朗读";
-    }
 }

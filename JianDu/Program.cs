@@ -3,6 +3,7 @@ using UIKit;
 using JavaScriptCore;
 using ReadBox;
 
+System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 UIApplication.Main(args,null,typeof(App));
 
 [Register("App")]
@@ -44,9 +45,38 @@ public class ReaderScene : UIWindowSceneDelegate
                 p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
         }
         Window.MakeKeyAndVisible();
+        if(options.UrlContexts.Count>0) BeginInvokeOnMainThread(()=>OpenUrlContexts(scene,options.UrlContexts));
 #if READBOX_PREVIEW
         if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review")) Preview.Run(Window);
 #endif
+    }
+
+    public override void OpenUrlContexts(UIScene scene,NSSet<UIOpenUrlContext> contexts)
+    {
+        if(Window?.RootViewController is not UITabBarController tabs ||
+            tabs.ViewControllers?[0] is not UINavigationController nav ||
+            nav.ViewControllers?.FirstOrDefault() is not Page shelf) return;
+        var urls=contexts.ToArray<UIOpenUrlContext>().Select(c=>c.Url).Where(u=>u.IsFileUrl && u.Path!=null).ToArray();
+        if(urls.Length==0) return;
+        if(tabs.PresentedViewController!=null) { UI.Say("请关闭当前对话框后重新打开文件");return; }
+        tabs.SelectedIndex=0;
+        nav.PopToRootViewController(false);
+        shelf.Work("正在导入书籍",async ct=>{
+            int count=0;
+            foreach(var url in urls) {
+                ct.ThrowIfCancellationRequested();
+                bool access=url.StartAccessingSecurityScopedResource();
+                try {
+                    var path=url.Path!;
+                    if(Path.GetExtension(path).ToLowerInvariant() is not (".txt" or ".epub"))
+                        throw new InvalidDataException("请选择 TXT 或 EPUB 文件。");
+                    await Screens.ImportBook(path,ct);
+                    count++;
+                    shelf.Refresh();
+                } finally {if(access) url.StopAccessingSecurityScopedResource();}
+            }
+            shelf.Notice("导入完成",$"已导入 {count} 本书");
+        });
     }
 }
 

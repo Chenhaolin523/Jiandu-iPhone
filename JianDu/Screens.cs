@@ -1,18 +1,34 @@
 using Foundation;
+using AVFoundation;
 using UIKit;
 using ReadBox;
 using static State;
 
 static class Screens
 {
+    static Task<T> Storage<T>(Func<Library,T> run,CancellationToken token)=>Task.Run(()=>{
+        using var db=new Library(State.DatabasePath);
+        token.ThrowIfCancellationRequested();
+        return run(db);
+    },token);
+    public static async Task<Book> ImportBook(string path,CancellationToken ct)
+    {
+        var book=await Task.Run(()=>Import.Read(path),ct);
+        await Storage(db=>{db.Save(book);return true;},ct);
+        return book;
+    }
+    static void OpenDetail(Page page,string id)=>page.Work("正在读取目录",async ct=>{
+        var book=await Storage(db=>db.Open(id,false),ct);
+        ct.ThrowIfCancellationRequested();
+        if(page.NavigationController?.TopViewController==page) page.Push(Detail(book));
+    });
     public static Page Shelf()
     {
         string filter="",group="";
         return new Page("书架",p=> {
             p.Add("导入本地书籍",()=>p.Pick(true,async (path,ct)=> {
-                var book=await Task.Run(()=>Import.Read(path),ct);
+                var book=await ImportBook(path,ct);
                 ct.ThrowIfCancellationRequested();
-                Db.Save(book);
                 p.Refresh();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
             }),"TXT、EPUB");
@@ -29,14 +45,14 @@ static class Screens
             foreach (var e in entries) {
                 var desc=string.Join("，",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读，共 {e.Count} 章":
                     $"第 {Math.Min(e.Count,e.At.Chapter+1)} 章，共 {e.Count} 章，第 {e.At.Row+1} 段"}.Where(s=>s!=""));
-                p.Add(e.Title,()=>p.Push(Detail(e.Id)),desc,e.Cover);
+                p.Add(e.Title,()=>OpenDetail(p,e.Id),desc,e.Cover);
             }
         });
     }
 
-    static Page Detail(string id) => new("图书详情",p=> {
+    static Page Detail(Book b) => new("图书详情",p=> {
+        string id=b.Id;
         var e=Db.Shelf().Single(x=>x.Id==id);
-        var b=Db.Open(id);
         int chapter=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
         p.Header(b.Title);
         p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>Read(p,b,chapter,e.At.Row),b.Chapters[chapter].Title);
@@ -50,7 +66,9 @@ static class Screens
                 if (fresh.Chapters.Length < b.Chapters.Length || b.Chapters.Where((c,i)=>fresh.Chapters[i].Url!=c.Url).Any())
                     throw new InvalidDataException("目录发生重排，已保留本地版本，避免进度错位。");
                 b.Chapters.CopyTo(fresh.Chapters,0);
-                Db.Save(fresh);p.Refresh();UI.Say($"新增{fresh.Chapters.Length-b.Chapters.Length}章");
+                int added=fresh.Chapters.Length-b.Chapters.Length;
+                await Storage(db=>{db.Save(fresh);return true;},ct);
+                b=fresh;p.Refresh();UI.Say($"新增{added}章");
             }));
             p.Add("切换书源",()=>SearchBox(p,b.Title,e),"查找其他版本，原书仍会保留");
         }
@@ -63,16 +81,20 @@ static class Screens
     static void Read(Page p,Book book,int c,int r) => p.Work("正在打开章节",async ct=> {
         await EnsureChapter(book,c,ct);
         ct.ThrowIfCancellationRequested();
-        p.Push(new Reader(book,c,r));
+        if(p.NavigationController?.TopViewController==p) p.Push(new Reader(book,c,r));
     });
     public static async Task EnsureChapter(Book b,int c,CancellationToken ct)
     {
         if (b.Chapters[c].Paragraphs.Length!=0) return;
+        var cached=await Storage(db=>db.ReadChapter(b.Id,c,b.Chapters[c].Url),ct);
+        ct.ThrowIfCancellationRequested();
+        if(cached!=null) { b.Chapters[c]=b.Chapters[c] with {Paragraphs=cached};return; }
+        if(b.Source=="") throw new InvalidDataException("本地章节缺失，请重新导入此书。");
         var source=Db.Sources().SingleOrDefault(s=>s.Url==b.Source) ?? throw new InvalidDataException("请先恢复对应书源。");
         var loaded=await Web.Load(source,b.Chapters[c],ct);
         ct.ThrowIfCancellationRequested();
+        await Storage(db=>{db.SaveChapter(b.Id,c,loaded);return true;},ct);
         b.Chapters[c]=loaded;
-        Db.Save(b);
     }
     public static Page Contents(Book b,Action<Page,int,int> choose) => new("目录",p=>{
         for(int i=0;i<b.Chapters.Length;i++){
@@ -93,17 +115,17 @@ static class Screens
         p.Add("WebDAV 同步",()=>p.Push(Sync()));
         p.Add("阅读历史",()=>p.Push(new Page("阅读历史",q=> {
             foreach(var entry in Db.Shelf().Where(e=>e.At.Modified>0))
-                q.Add(entry.Title,()=>q.Push(Detail(entry.Id)),DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified)
+                q.Add(entry.Title,()=>OpenDetail(q,entry.Id),DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified)
                     .LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds));
         })));
         p.Header("使用帮助");
         p.Add("阅读正文时，点按段落打开操作。旁白用户也可以通过转子选择书签和朗读。");
-        p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，离开正文会停止。");
+        p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏可继续，离开正文会停止。");
     });
 
     public static int Option(string key,int count)=>Math.Clamp((int)Prefs.IntForKey(key),0,count-1);
     public static readonly int[] Minutes=[0,10,20,30,60];
-    public static readonly float[] Speeds=[1,.75f,1.25f,1.5f,1.75f];
+    public static readonly float[] Speeds=[AVSpeechUtterance.DefaultSpeechRate,.43f,.54f,.58f,.62f];
     public static Page Preferences()=>new("阅读与听书",p=> {
         void Choice(string label,string key,string[] options) {
             int current=Option(key,options.Length);
@@ -116,15 +138,25 @@ static class Screens
         }
         Choice("正文字号","font",["跟随系统","放大一级","放大两级"]);
         Choice("阅读背景","paper",["跟随系统","浅色","深色"]);
-        Choice("阅读方式","mode",["连续滚动","按屏阅读"]);
-        Choice("朗读速度","speed",Speeds.Select(x=>$"{x} 倍").ToArray());
+        Choice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
+        Choice("朗读速度","speed",["标准","较慢","稍快","较快","快"]);
+        var voices=AVSpeechSynthesisVoice.GetSpeechVoices()
+            .Where(v=>v.Language.StartsWith("zh",StringComparison.OrdinalIgnoreCase) || v.Language.StartsWith("yue"))
+            .OrderBy(v=>v.Language).ThenBy(v=>v.Name).ToArray();
+        var selected=voices.FirstOrDefault(v=>v.Identifier==Prefs.StringForKey("voice"));
+        string Label(AVSpeechSynthesisVoice voice)=>voice.Name+"，"+voice.Language+
+            ((int)voice.Quality switch {2=>"，增强版",3=>"，优质版",_=>""});
+        p.Add("朗读声音",()=>p.Push(new Page("朗读声音",q=>{
+            q.Add("系统默认普通话",()=>{Prefs.RemoveObject("voice");q.Back();},selected:selected==null);
+            foreach(var v in voices) q.Add(Label(v),()=>{Prefs.SetString(v.Identifier,"voice");q.Back();},selected:v==selected);
+        })),selected==null?"系统默认普通话":Label(selected));
         Choice("定时停止","sleep",Minutes.Select(x=>x==0?"关闭":$"{x} 分钟").ToArray());
     });
 
     static Page Backups()=>new("备份与恢复",p=>{
         p.Add("导出书架备份",()=>p.Work("正在整理书架",async ct=>{
             if(Db.Shelf().Count==0) throw new InvalidDataException("书架为空。");
-            var file=Path.Combine(Path.GetTempPath(),$"JianDu-{Guid.NewGuid():N}.zip");
+            var file=Path.Combine(Path.GetTempPath(),$"ReadBox-{Guid.NewGuid():N}.zip");
             try {
                 var dbPath=State.DatabasePath;
                 await Task.Run(()=>{using var copy=new Library(dbPath); Backup.Write(copy,file);},ct);
@@ -135,12 +167,13 @@ static class Screens
                 p.PresentViewController(picker,UI.Animate,null);
             } catch { File.Delete(file);throw; }
         }),"包含本地正文、已缓存章节、分组、进度和书签。文件未加密，请保存在私人目录。");
-        p.Add("从简读 ZIP 恢复",()=>p.Pick(false,async (file,ct)=>{
+        p.Add("从 ReadBox ZIP 恢复",()=>p.Pick(false,async (file,ct)=>{
             var items=await Task.Run(()=>Backup.Read(file),ct);
             ct.ThrowIfCancellationRequested();
-            p.Ask("恢复书架？",$"备份中有 {items.Count} 本书。已有书籍会跳过。","恢复",()=>{
-                int count=Db.Restore(items);UI.Say($"已恢复{count}本书");p.NavigationItem.Prompt=$"已恢复 {count} 本书";
-            });
+            p.Ask("恢复书架？",$"备份中有 {items.Count} 本书。已有书籍会跳过。","恢复",()=>p.Work("正在恢复书架",async token=>{
+                int count=await Storage(db=>db.Restore(items),token);
+                p.Notice("恢复完成",$"已恢复 {count} 本书");
+            }));
         },true),"仅导入自己创建的备份。需要另行导入在线书源。");
     });
 
@@ -153,8 +186,12 @@ static class Screens
         p.Add("合并进度与书签",()=> {
             if (folder==""||account=="") {p.Notice("请先设置服务器目录和用户名");return;}
             p.Input("应用专用密码","只用于本次同步，不保存密码。","",secret=>p.Work("正在合并进度",async ct=>{
-                var merged=await new Dav(Http).Sync(Db.Export(),folder,account,secret,ct);
-                Db.Apply(merged);p.Notice("同步完成","已合并相同书籍的进度和书签。");
+                var dav=new Dav(Http);
+                var merged=await dav.Sync(Db.Export(),folder,account,secret,ct);
+                ct.ThrowIfCancellationRequested();
+                Db.Apply(merged);
+                if(dav.DownloadOnly) p.Notice("仅合并到本机","服务器没有提供强 ETag。为防止覆盖其他设备的进度，本次未上传。");
+                else p.Notice("同步完成","已合并相同书籍的进度和书签。");
             }),true);
         });
         p.Add("同步会上传书籍标识、位置、时间和书签摘录。进度以较新的为准，书签取并集，已删除书签可能重新出现。不会上传书籍文件或书源。");
@@ -261,18 +298,21 @@ static class Screens
                 foreach(var hit in shown) list.Add(hit.Name,()=>list.Work("正在载入目录",async token=>{
                     var book=await Web.Details(hit,token);
                     token.ThrowIfCancellationRequested();
-                    list.Ask("加入书架？",$"{book.Title}，共 {book.Chapters.Length} 章。"+(previous==null?"":"新版本会独立保存，按章名尝试定位。"),"加入",()=>{
+                    list.Ask("加入书架？",$"{book.Title}，共 {book.Chapters.Length} 章。"+(previous==null?"":"新版本会独立保存，按章名尝试定位。"),"加入",()=>list.Work("正在加入书架",async ct=>{
                         var existing=Db.Shelf().Any(e=>e.Id==book.Id);
-                        Db.Save(book);
+                        if(!existing) await Storage(db=>{db.Save(book);return true;},ct);
                         if(previous!=null && !existing) {
-                            var old=Db.Open(previous.Id).Chapters;
+                            var old=(await Storage(db=>db.Open(previous.Id,false),ct)).Chapters;
                             if(previous.At.Chapter<old.Length) {
                                 int n=Array.FindIndex(book.Chapters,c=>c.Title==old[previous.At.Chapter].Title);
                                 if(n>=0) Db.Move(book.Id,n,0);
                             }
                         }
-                        list.Push(Detail(book.Id));
-                    });
+                        ct.ThrowIfCancellationRequested();
+                        var saved=existing?await Storage(db=>db.Open(book.Id,false),ct):book;
+                        ct.ThrowIfCancellationRequested();
+                        if(list.NavigationController?.TopViewController==list) list.Push(Detail(saved));
+                    }));
                 }),hit.Author+"，"+hit.Source.Name);
             }));
         });
@@ -304,7 +344,7 @@ class Editor(Source? source) : UIViewController
                 if(source!=null && source.Url!=value.Url) throw new InvalidDataException("编辑时请保留原书源网址。如需更换请新建。");
                 if(source==null && Db.Sources().Any(s=>s.Url==value.Url)) throw new InvalidDataException("此网址已存在，请在原书源中编辑。");
                 Db.SaveSources([value]);
-                NavigationController!.PopViewController(UI.Animate);
+                NavigationController?.PopViewController(UI.Animate);
             } catch(Exception ex){this.Notice("书源格式有误",ex.Message);}
         });
     }
