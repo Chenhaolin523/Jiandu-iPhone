@@ -16,7 +16,7 @@ jobs:
     concurrency:
       group: readbox-testflight
       cancel-in-progress: false
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -39,20 +39,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
-          echo '{"sdk":{"version":"10.0.401","rollForward":"disable"}}' > "$GITHUB_WORKSPACE/global.json"
+          xcrun --sdk iphoneos --show-sdk-version
+          echo '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > "$GITHUB_WORKSPACE/global.json"
 
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.401'
+          dotnet-version: '10.0.405'
 
       - name: Install iOS workload
         shell: bash
         run: |
           set -euo pipefail
           dotnet --version
-          dotnet workload install ios --version 10.0.401
+          dotnet workload install ios --version 10.0.405.1
 
       - name: Import signing certificate and provisioning profile
         shell: bash
@@ -143,6 +144,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'com.chenhaolin.ReadingBox'
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$GITHUB_RUN_NUMBER"
+          /usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist" | grep -E '^iphoneos27\.'
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
 
       - name: Return signed IPA to the private repository

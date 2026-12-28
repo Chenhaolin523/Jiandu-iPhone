@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -25,19 +25,20 @@ jobs:
           fi
           test -f "$root/JianDu/JianDu.csproj"
           echo "APP_ROOT=$root" >> "$GITHUB_ENV"
-          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
-          echo '{"sdk":{"version":"10.0.401","rollForward":"disable"}}' > "$root/global.json"
+          xcrun --sdk iphoneos --show-sdk-version
+          echo '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > "$root/global.json"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.401'
+          dotnet-version: '10.0.405'
       - name: Compile iPhone Release without an Apple signing identity
         shell: bash
         run: |
           set -euo pipefail
           cd "$APP_ROOT"
           dotnet --version
-          dotnet workload install ios --version 10.0.401
+          dotnet workload install ios --version 10.0.405.1
           dotnet build JianDu/JianDu.csproj -f net10.0-ios -c Release -r ios-arm64 \
             -p:EnableCodeSigning=false -p:CodesignRequireProvisioningProfile=false \
             -p:BuildIpa=false -p:ArchiveOnBuild=false
@@ -51,6 +52,7 @@ jobs:
           test -x "$app/$exe"
           xcrun lipo "$app/$exe" -verify_arch arm64
           xcrun vtool -show-build "$app/$exe" | grep -E 'platform[[:space:]]+IOS[[:space:]]*$'
+          /usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist" | grep -E '^iphoneos27\.'
           cd "$RUNNER_TEMP"
           mkdir -p Payload
           ditto "$app" Payload/JianDu.app
