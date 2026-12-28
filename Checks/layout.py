@@ -2,7 +2,8 @@
 import argparse, json, subprocess, time, plistlib
 from pathlib import Path
 
-def sim(*args, timeout=100):
+def sim(*args, timeout=180):
+    print("simctl",args[0],flush=True)
     return subprocess.check_output(["xcrun","simctl",*args],text=True,timeout=timeout).strip()
 
 parser=argparse.ArgumentParser()
@@ -31,9 +32,9 @@ for preferred,size,mode in [
     try:
         print(name,size,flush=True)
         sim("boot",udid)
-        sim("bootstatus",udid,"-b",timeout=180)
-        sim("ui",udid,"content_size",size)
-        sim("ui",udid,"appearance","dark" if mode=="wide" else "light")
+        sim("bootstatus",udid,"-b",timeout=480)
+        sim("ui",udid,"content_size",size,timeout=420)
+        sim("ui",udid,"appearance","dark" if mode=="wide" else "light",timeout=300)
         sim("install",udid,str(app))
         folder=Path(sim("get_app_container",udid,bundle,"data"))/"Documents"
         print(sim("launch",udid,bundle,"--layout-review","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)

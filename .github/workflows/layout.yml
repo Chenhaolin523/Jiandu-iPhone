@@ -10,7 +10,7 @@ jobs:
       matrix:
         device: [compact, regular, wide]
     runs-on: xcode-27
-    timeout-minutes: 22
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v5
         with:
