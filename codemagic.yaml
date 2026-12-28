@@ -1,0 +1,31 @@
+workflows:
+  readbox-startup:
+    name: ReadBox iPhone simulator startup and upgrade
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: 27.2
+    scripts:
+      - name: Prepare .NET for iOS without signing credentials
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list runtimes
+          export DOTNET_ROOT="$HOME/readbox-dotnet"
+          export PATH="$DOTNET_ROOT:$PATH"
+          curl --fail --silent --show-error --location --retry 3 https://dot.net/v1/dotnet-install.sh -o "$TMPDIR/dotnet-install.sh"
+          bash "$TMPDIR/dotnet-install.sh" --version 10.0.405 --install-dir "$DOTNET_ROOT"
+          dotnet workload install ios --version 10.0.405.1
+      - name: Build ARM64 simulator app
+        script: |
+          set -euo pipefail
+          export DOTNET_ROOT="$HOME/readbox-dotnet"
+          export PATH="$DOTNET_ROOT:$PATH"
+          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-arm64 -c Release -p:LayoutReview=true
+      - name: Launch ReadBox on a clean simulator and reopen an older library
+        script: |
+          set -euo pipefail
+          XCODE_VERSION=27.2 python3 Checks/layout.py regular --startup-only
+    artifacts:
+      - review/*.txt
+      - review/*.png
