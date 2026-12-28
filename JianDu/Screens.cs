@@ -36,8 +36,9 @@ static class Screens
         }
         if(sb.Length==0) throw new InvalidDataException("此 PDF 未包含可提取文字（可能是扫描版）。");
         string name=Path.GetFileNameWithoutExtension(path);
-        string title=doc.DocumentAttributes?.Title is {Length:>0} t?t.Trim():name;
-        string author=doc.DocumentAttributes?.Author?.Trim()??"";
+        string? Attr(string key)=>(doc.DocumentAttributes?[new NSString(key)] as NSString)?.ToString().Trim();
+        string title=Attr("Title") is {Length:>0} t?t:name;
+        string author=Attr("Author")??"";
         return Import.Txt(id,title,sb.ToString()) with {Author=author};
     }
     // Do not let managed exceptions unwind through the native coordination callback.
