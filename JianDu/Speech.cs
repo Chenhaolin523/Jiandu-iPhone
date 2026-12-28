@@ -64,6 +64,8 @@ partial class Reader
         CancelPendingFocus();
         if(IsAudioBook && AudioPlayer.Shared.Speaking) {
             AudioPlayer.Shared.Toggle();
+            // Magic Tap asks for the new button label in the same UIKit event.
+            SyncPlayButton();
             return;
         }
         UI.Haptic();

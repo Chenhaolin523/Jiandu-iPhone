@@ -16,7 +16,7 @@ partial class Reader : UITableViewController
     long started;
     bool active,commitReadingPosition;
     bool reflowing;
-    double priorWidth;
+    double priorWidth,lastReadingY;
     readonly UIBarButtonItem previous,next,more;
     UIAccessibilityCustomRotor? bookmarkRotor;
     internal string BookId => book.Id;
@@ -153,6 +153,7 @@ partial class Reader : UITableViewController
         UpdateReadingClock();
         Save(row,true);
         Reveal(!IsPlayingThisBook);
+        lastReadingY=TableView.ContentOffset.Y;
         Nearby(chapter);
         var nc=NSNotificationCenter.DefaultCenter;
         observers.Add(UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>Reflow()));
@@ -179,7 +180,11 @@ partial class Reader : UITableViewController
     public override void ViewWillDisappear(bool animated)
     {
         active=false;
-        if(commitReadingPosition && !speaking) { Save(row,true); commitReadingPosition=false; }
+        if(commitReadingPosition && !speaking) {
+            Save(row,true);
+            if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row);
+        }
+        commitReadingPosition=false;
         State.MagicTap=null;
         DetachAudio();
         CancelPendingFocus();
