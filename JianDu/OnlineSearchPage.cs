@@ -290,7 +290,6 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
 
     public override nint NumberOfSections(UITableView table)=>sections.Count;
     public override nint RowsInSection(UITableView table,nint section)=>sections[(int)section].Rows.Count;
-    public override string? TitleForHeader(UITableView table,nint section)=>sections[(int)section].Title;
     public override nfloat GetHeightForHeader(UITableView table,nint section)=>
         string.IsNullOrEmpty(sections[(int)section].Title)?0.01f:UITableView.AutomaticDimension;
     public override nfloat EstimatedHeightForHeader(UITableView table,nint section)=>

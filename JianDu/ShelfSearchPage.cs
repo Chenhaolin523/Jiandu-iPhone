@@ -84,7 +84,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
 
     public override nint NumberOfSections(UITableView table)=>1;
     public override nint RowsInSection(UITableView table,nint section)=>Math.Max(1,matches.Length);
-    public override string? TitleForHeader(UITableView table,nint section)=>
+    string HeaderTitle=>
         hasSearched ? $"共 {matches.Length} 本匹配书籍" : $"全部书籍（{matches.Length} 本）";
     public override nfloat GetHeightForHeader(UITableView table,nint section)=>UITableView.AutomaticDimension;
     public override nfloat EstimatedHeightForHeader(UITableView table,nint section)=>44;
@@ -92,7 +92,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     {
         var header=table.DequeueReusableHeaderFooterView("header") as SectionHeaderView
             ?? new SectionHeaderView(new NSString("header"));
-        header.Configure(TitleForHeader(table,section)??"","shelf.search.header");
+        header.Configure(HeaderTitle,"shelf.search.header");
         return header;
     }
 

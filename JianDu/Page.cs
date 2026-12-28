@@ -316,7 +316,7 @@ class Page : UITableViewController
     public void Back() => NavigationController?.PopViewController(UI.Animate);
     public override nint NumberOfSections(UITableView table) => sections.Count;
     public override nint RowsInSection(UITableView table,nint section) => sections[(int)section].Items.Count;
-    public override string? TitleForHeader(UITableView table,nint section) => sections[(int)section].Title;
+    // Supplying TitleForHeader too makes UIKit draw its own text over SectionHeaderView.
     public override nfloat GetHeightForHeader(UITableView table,nint section) =>
         string.IsNullOrEmpty(sections[(int)section].Title) ? 0.01f : UITableView.AutomaticDimension;
     public override nfloat EstimatedHeightForHeader(UITableView table,nint section) =>

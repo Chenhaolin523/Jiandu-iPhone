@@ -46,7 +46,8 @@ static class Preview
                 log.Add("Build 7 schema: text, position, time, bookmark, source and history OK");
             }
             var shelf=(UINavigationController)pages[0];
-            shelf.PushViewController(new Reader(book,0,0),false);
+            var saved=State.Db.Shelf().Single(e=>e.Id==book.Id).At;
+            shelf.PushViewController(new Reader(book,saved.Chapter,saved.Row),false);
             await Task.Delay(700);
             if(shelf.TopViewController is not Reader reader || reader.TableView.VisibleCells.Length==0 ||
                !tabs.MiniBar.Hidden || !tabs.MiniBar.AccessibilityElementsHidden)
@@ -55,7 +56,15 @@ static class Preview
             await Task.Delay(700);
             if(tabs.MiniBar.Hidden || tabs.MiniBar.AccessibilityElementsHidden || shelf.TopViewController?.Title!="书架")
                 throw new Exception("Mini player missing on return to shelf");
-            log.Add("Reader and return to shelf OK");
+            var resumed=State.Db.Shelf().Single(e=>e.Id==book.Id).At;
+            if(resumed.Chapter!=saved.Chapter || resumed.Row!=saved.Row)
+                throw new Exception("Returning to the shelf changed saved position");
+            var table=((Page)shelf.TopViewController!).TableView;
+            var header=table.GetHeaderView(table.NumberOfSections()-1);
+            if(header==null || !header.IsAccessibilityElement || !header.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Header) ||
+               header.AccessibilityLabel?.Contains("我的书籍")!=true)
+                throw new Exception("Missing accessible shelf heading");
+            log.Add("Shelf heading, reader and retained position on return OK");
             File.WriteAllLines(Path.Combine(folder,"startup-ok.txt"),log);
         } catch(Exception ex) {
             string error=Path.Combine(folder,"startup-error.txt");
@@ -166,8 +175,7 @@ static class Preview
             discoverPage.Refresh();
             bool foundSourceHeading=false;
             for(int s=0;s<discoverPage.NumberOfSections(discoverPage.TableView);s++) {
-                if(discoverPage.TitleForHeader(discoverPage.TableView,s)=="示例书源" &&
-                    discoverPage.GetViewForHeader(discoverPage.TableView,s) is {} hdr &&
+                if(discoverPage.GetViewForHeader(discoverPage.TableView,s) is {} hdr &&
                     hdr.IsAccessibilityElement && hdr.AccessibilityLabel=="示例书源" &&
                     hdr.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Header))
                     foundSourceHeading=true;
