@@ -159,7 +159,7 @@ partial class Reader
                 new NSString($"{book.Chapters[path.Section].Title}，正在加载"));
             return true;
         }
-        if(current==null) SelectPosition(path.Section,path.Row);
+        if(!speaking) SelectPosition(path.Section,path.Row);
         UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
             new NSString($"{book.Chapters[path.Section].Title}，第 {path.Row+1} 段"));
         return true;

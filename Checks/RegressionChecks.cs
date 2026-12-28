@@ -242,5 +242,137 @@ static class RegressionChecks
             second.ReadChapter("test",0,"https://book.invalid/other")==null,"目录更新保留匹配网址的章节缓存");
         second.Delete("test");
         check(library.ReadChapter("test",0,online.Chapters[0].Url)==null,"移除书籍清除章节缓存");
+
+        // Multi-format ebook import checks: MOBI (uncompressed, PalmDOC LZ77, DRM rejection), FB2, DOCX, HTML, Markdown, RTF
+        static byte[] BuildMobi(string html,ushort compression,ushort encryption,string title,string author,string intro) {
+            byte[] textBytes=Encoding.UTF8.GetBytes(html);
+            byte[] payload;
+            if(compression==2) {
+                using var ms=new MemoryStream();
+                // Simple valid PalmDOC stream: literal run chunks (0x01..0x08) + space-compressed ASCII + back-ref test
+                int i=0;
+                while(i<textBytes.Length) {
+                    if(textBytes[i]==(byte)' ' && i+1<textBytes.Length && textBytes[i+1]>=0x40 && textBytes[i+1]<=0x7F) {
+                        ms.WriteByte((byte)(textBytes[i+1]^0x80));
+                        i+=2;
+                    } else if(textBytes[i]==0 || (textBytes[i]>=0x09 && textBytes[i]<=0x7F)) {
+                        ms.WriteByte(textBytes[i++]);
+                    } else {
+                        int n=Math.Min(8,textBytes.Length-i);
+                        ms.WriteByte((byte)n);
+                        ms.Write(textBytes,i,n);
+                        i+=n;
+                    }
+                }
+                payload=ms.ToArray();
+            } else payload=textBytes;
+
+            using var exth=new MemoryStream();
+            void WriteExth(uint type,string val) {
+                var b=Encoding.UTF8.GetBytes(val);
+                Span<byte> hdr=stackalloc byte[8];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(hdr[..4],type);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(hdr[4..8],(uint)(8+b.Length));
+                exth.Write(hdr); exth.Write(b);
+            }
+            WriteExth(100,author);
+            WriteExth(103,intro);
+            WriteExth(503,title);
+            byte[] exthBody=exth.ToArray();
+            byte[] exthAll=new byte[12+exthBody.Length];
+            Encoding.ASCII.GetBytes("EXTH",exthAll.AsSpan(0,4));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(exthAll.AsSpan(4,4),(uint)exthAll.Length);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(exthAll.AsSpan(8,4),3);
+            exthBody.CopyTo(exthAll,12);
+
+            int mobiHeaderLen=232;
+            byte[] rec0=new byte[16+mobiHeaderLen+exthAll.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(rec0.AsSpan(0,2),compression);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(rec0.AsSpan(4,4),(uint)textBytes.Length);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(rec0.AsSpan(8,2),1);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(rec0.AsSpan(10,2),4096);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(rec0.AsSpan(12,2),encryption);
+            Encoding.ASCII.GetBytes("MOBI",rec0.AsSpan(16,4));
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(rec0.AsSpan(20,4),(uint)mobiHeaderLen);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(rec0.AsSpan(28,4),65001);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(rec0.AsSpan(128,4),0x40);
+            exthAll.CopyTo(rec0,16+mobiHeaderLen);
+
+            int headerSize=78+2*8;
+            byte[] pdb=new byte[headerSize+rec0.Length+payload.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(pdb.AsSpan(76,2),2);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(pdb.AsSpan(78,4),(uint)headerSize);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(pdb.AsSpan(86,4),(uint)(headerSize+rec0.Length));
+            rec0.CopyTo(pdb,headerSize);
+            payload.CopyTo(pdb,headerSize+rec0.Length);
+            return pdb;
+        }
+        string mobiFile=Path.Combine(folder,"test.mobi");
+        File.WriteAllBytes(mobiFile,BuildMobi("<html><body><h1>第一章 风起</h1><p>第一段内容。</p><h1>第二章 云涌</h1><p>Hello world 第二段。</p></body></html>",2,0,"风起云涌","林渊","一部武侠小说"));
+        var mobiBook=Import.Read(mobiFile);
+        check(mobiBook.Title=="风起云涌" && mobiBook.Author=="林渊" && mobiBook.Intro=="一部武侠小说" &&
+            mobiBook.Chapters.Length==2 && mobiBook.Chapters[1].Paragraphs[0]=="Hello world 第二段。","MOBI PalmDOC 解压、EXTH 元数据与分章");
+
+        string drmMobi=Path.Combine(folder,"drm.azw3");
+        File.WriteAllBytes(drmMobi,BuildMobi("<p>secret</p>",2,2,"加密书","作者",""));
+        try { Import.Read(drmMobi); throw new Exception("DRM accepted"); }
+        catch(InvalidDataException ex) { check(ex.Message.Contains("DRM"),"拒绝带 DRM 加密的 AZW3/MOBI"); }
+
+        string fb2File=Path.Combine(folder,"novel.fb2");
+        File.WriteAllText(fb2File,"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <FictionBook>
+              <description><title-info>
+                <author><first-name>张</first-name><last-name>三</last-name></author>
+                <book-title>星海漫游</book-title>
+                <annotation><p>远航故事。</p></annotation>
+              </title-info></description>
+              <body>
+                <section><title><p>第一章 启航</p></title><p>飞船升空。</p></section>
+                <section><title><p>第二章 登陆</p></title><p>踏上新星。</p></section>
+              </body>
+            </FictionBook>
+            """,Encoding.UTF8);
+        var fb2Book=Import.Read(fb2File);
+        check(fb2Book.Title=="星海漫游" && fb2Book.Author=="张 三" && fb2Book.Intro=="远航故事。" &&
+            fb2Book.Chapters.Length==2 && fb2Book.Chapters[1].Title=="第二章 登陆","FB2 电子书解析与元数据");
+
+        string docxFile=Path.Combine(folder,"doc.docx");
+        using(var zip=ZipFile.Open(docxFile,ZipArchiveMode.Create)) {
+            void Add(string k,string v) { using var w=new StreamWriter(zip.CreateEntry(k).Open()); w.Write(v); }
+            Add("docProps/core.xml","""<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>文档书</dc:title><dc:creator>王五</dc:creator></cp:coreProperties>""");
+            Add("word/document.xml","""
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                  <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第一章 晨光</w:t></w:r></w:p>
+                  <w:p><w:r><w:t>正文第一段。</w:t></w:r></w:p>
+                  <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第二章 暮色</w:t></w:r></w:p>
+                  <w:p><w:r><w:t>正文第二段。</w:t></w:r></w:p>
+                </w:body></w:document>
+                """);
+        }
+        var docxBook=Import.Read(docxFile);
+        check(docxBook.Title=="文档书" && docxBook.Author=="王五" && docxBook.Chapters.Length==2 &&
+            docxBook.Chapters[1].Paragraphs[0]=="正文第二段。","DOCX 文档分章与正文提取");
+
+        string htmlFile=Path.Combine(folder,"story.html");
+        File.WriteAllText(htmlFile,"<html><head><title>网页小说</title></head><body><h2>第一章 初遇</h2><p>雨落下来。</p><h2>第二章 告别</h2><p>风停了。</p></body></html>",Encoding.UTF8);
+        var htmlBook=Import.Read(htmlFile);
+        check(htmlBook.Title=="网页小说" && htmlBook.Chapters.Length==2 && htmlBook.Chapters[0].Title=="第一章 初遇","HTML 电子书分章解析");
+
+        string mdFile=Path.Combine(folder,"notes.md");
+        File.WriteAllText(mdFile,"# 编程随笔\n\n## 第一章 开始\n\n这是**加粗**和[链接文字](https://example.com)的段落。\n\n## 第二章 深入\n\n> 引用段落。\n",Encoding.UTF8);
+        var mdBook=Import.Read(mdFile);
+        check(mdBook.Title=="编程随笔" && mdBook.Chapters.Length==2 &&
+            mdBook.Chapters[0].Paragraphs[0]=="这是加粗和链接文字的段落。" &&
+            mdBook.Chapters[1].Paragraphs[0]=="引用段落。","Markdown 分章与内联标记清理");
+
+        string rtfFile=Path.Combine(folder,"letter.rtf");
+        File.WriteAllText(rtfFile,@"{\rtf1\ansi\ansicpg936{\fonttbl{\f0 SimSun;}}{\info{\title IgnoreMe}}\uc1\u31532?\u19968?\u31456? \u24320?\u22987?\par \u27491?\u25991?\u20869?\u23481?\u12290?\par}",Encoding.ASCII);
+        var rtfBook=Import.Read(rtfFile);
+        check(rtfBook.Chapters.Length==1 && rtfBook.Chapters[0].Title=="第一章 开始" &&
+            rtfBook.Chapters[0].Paragraphs[0]=="正文内容。","RTF Unicode 转义解析与头信息过滤");
+
+        check(Import.IsSupported("book.pdf") && Import.IsSupported("book.azw3") && !Import.IsSupported("photo.png"),"支持格式扩展名检查");
+        check(Online.SearchError(source,"测试")==null && Online.SearchError(webViewPost,"测试")!=null,"多书源并发搜索前置语法预检");
     }
 }

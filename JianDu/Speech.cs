@@ -3,11 +3,29 @@ using Foundation;
 using MediaPlayer;
 using UIKit;
 
+sealed class SpeechEvents(
+    Action<AVSpeechUtterance> started,
+    Action<AVSpeechUtterance> finished,
+    Action<AVSpeechUtterance> cancelled,
+    Action<NSRange,AVSpeechUtterance> tracking) : AVSpeechSynthesizerDelegate
+{
+    public override void DidStartSpeechUtterance(AVSpeechSynthesizer s,AVSpeechUtterance u)=>started(u);
+    public override void DidFinishSpeechUtterance(AVSpeechSynthesizer s,AVSpeechUtterance u)=>finished(u);
+    public override void DidCancelSpeechUtterance(AVSpeechSynthesizer s,AVSpeechUtterance u)=>cancelled(u);
+    public override void WillSpeakRangeOfSpeechString(AVSpeechSynthesizer s,NSRange range,AVSpeechUtterance u)=>tracking(range,u);
+}
+
 partial class Reader
 {
+    sealed record QueuedItem(int Chapter,int Row,int Offset,int PrefixLength,AVSpeechUtterance Utterance);
     readonly List<(MPRemoteCommand Command,NSObject Token)> controls=[];
-    bool ownsSession,resumeAfterCall,interrupted,needsRestart;
-    long deadline;
+    readonly Dictionary<nint,QueuedItem> queue=[];
+    readonly HashSet<nint> startedUtterances=[];
+    SpeechEvents? synthDelegate;
+    long speechSession,deadline,lastAutoResume;
+    int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes;
+    bool speaking,ownsSession,resumeAfterCall,interrupted,needsRestart;
+    const int Lookahead=4;
 
     void ObserveAudio()
     {
@@ -24,27 +42,59 @@ partial class Reader
             });
         }));
     }
+    // Always discard and recreate AVSpeechSynthesizer on stop/pause/seek/interruption to avoid iOS stuck-buffer repeats.
+    void ResetSynth()
+    {
+        speechSession++;
+        queue.Clear();
+        startedUtterances.Clear();
+        current=null;
+        if(synth!=null) {
+            synth.Delegate=null;
+            synth.PauseSpeaking(AVSpeechBoundary.Immediate);
+            synth.StopSpeaking(AVSpeechBoundary.Immediate);
+            synth.Dispose();
+            synth=null;
+        }
+        synthDelegate=null;
+    }
+    AVSpeechSynthesizer EnsureSynth()
+    {
+        if(synth!=null) return synth;
+        long sid=speechSession;
+        synthDelegate=new SpeechEvents(
+            u=>BeginInvokeOnMainThread(()=>OnSpeechStarted(sid,u)),
+            u=>BeginInvokeOnMainThread(()=>OnSpeechFinished(sid,u)),
+            u=>BeginInvokeOnMainThread(()=>OnSpeechCancelled(sid,u)),
+            (range,u)=>BeginInvokeOnMainThread(()=>Track(sid,range,u)));
+        synth=new AVSpeechSynthesizer {UsesApplicationAudioSession=true,Delegate=synthDelegate};
+        return synth;
+    }
     void HandleInterruption(bool began,bool mayResume)
     {
-        if(!active || current==null || interrupted==began) return;
+        if(!active || !speaking || interrupted==began) return;
         interrupted=began;
         if(began) {
             resumeAfterCall=!paused;
-            // Discard the interrupted utterance even if the synthesizer thinks it can continue.
             paused=true;
             needsRestart=true;
-            synth?.StopSpeaking(AVSpeechBoundary.Immediate);
+            ResetSynth();
             Status();
         } else {
             bool restart=resumeAfterCall && mayResume;
             resumeAfterCall=false;
-            if(restart) Resume();
+            if(restart) {
+                long now=Environment.TickCount64;
+                rapidAutoResumes=now-lastAutoResume<5000?rapidAutoResumes+1:1;
+                lastAutoResume=now;
+                if(rapidAutoResumes<=3) Resume();
+            }
         }
     }
     bool Activate()
     {
         var session=AVAudioSession.SharedInstance();
-        // Use Default mode (not SpokenAudio) so VoiceOver UI announcements do not trigger an interruption loop.
+        // Use Default mode (not SpokenAudio) so VoiceOver announcements do not trigger an interruption loop.
         if(!session.SetCategory(AVAudioSessionCategory.Playback.GetConstant()!,AVAudioSessionMode.Default.GetConstant()!,0,out var error) ||
             !session.SetActive(true,out error)) {
             Stop();
@@ -76,7 +126,8 @@ partial class Reader
     }
     void Status()
     {
-        SetPlayTitle(paused?"继续":"暂停");
+        string label=paused?"继续":"暂停";
+        if(playButton.AccessibilityLabel!=label) SetPlayTitle(label);
         MPNowPlayingInfoCenter.DefaultCenter.NowPlaying=new MPNowPlayingInfo {
             Title=book.Chapters[chapter].Title,Artist=book.Title,PlaybackRate=paused?0:1
         };
@@ -85,15 +136,15 @@ partial class Reader
     {
         resumeAfterCall=false;
         UI.Haptic();
-        if(current==null) {if(loading==null) Start(row);return;}
+        if(!speaking) {if(loading==null) Start(row);return;}
         if(paused) Resume(); else Pause();
     }
     void Pause()
     {
-        if(current==null || paused) return;
+        if(!speaking || paused) return;
         paused=true;sampleTime=0;
-        needsRestart=loading!=null || synth?.PauseSpeaking(AVSpeechBoundary.Immediate)!=true;
-        if(needsRestart) synth?.StopSpeaking(AVSpeechBoundary.Immediate);
+        needsRestart=true;
+        ResetSynth();
         Status();
     }
     bool Expired()
@@ -103,18 +154,21 @@ partial class Reader
     }
     void Resume()
     {
-        if(!paused || interrupted || current==null || Expired() || !Activate()) return;
+        if(!paused || interrupted || !speaking || Expired() || !Activate()) return;
         paused=false;
         Status();
-        if(loading==null && (needsRestart || synth?.ContinueSpeaking()!=true)) Speak(row,startAt:offset);
+        if(loading==null && (needsRestart || synth==null || synth.ContinueSpeaking()!=true))
+            Speak(row,first:true,startAt:offset);
     }
     void Start(int n)
     {
         if(!active || loading!=null) return;
         CancelPendingFocus();
-        Stop();
+        Stop(deactivateSession:false);
         if(!Activate()) return;
-        synth??=new AVSpeechSynthesizer {UsesApplicationAudioSession=true,Delegate=events};
+        speaking=true;
+        retryCount=0;
+        rapidAutoResumes=0;
         int minutes=Screens.Minutes[Screens.Option("sleep",Screens.Minutes.Length)];
         if(minutes>0) {
             deadline=Environment.TickCount64+minutes*60000L;
@@ -122,34 +176,125 @@ partial class Reader
         }
         Speak(n,first:true,announceChapter:n==0 && offset==0,startAt:offset);
     }
+    static bool HasSpeakable(string text)
+    {
+        foreach(char c in text) if(char.IsLetterOrDigit(c)) return true;
+        return false;
+    }
     void Speak(int n,bool first=false,bool announceChapter=false,int startAt=0)
     {
-        if(!active || synth==null || Expired()) return;
-        Save(n);
-        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) Reveal(false);
-        var prefix=announceChapter?book.Chapters[chapter].Title+"。":"";
+        if(!active || !speaking || Expired()) return;
+        ResetSynth();
+        var s=EnsureSynth();
+        n=Math.Clamp(n,0,Lines.Length-1);
+        Save(n,force:true);
         offset=Math.Clamp(startAt,0,Math.Max(0,Lines[n].Length-1));
-        utteranceOrigin=offset-prefix.Length;
-        sampleTime=0;
-        var u=AVSpeechUtterance.FromString(prefix+Lines[n][offset..]);
-        var id=State.Prefs.StringForKey("voice");
-        u.Voice=(!string.IsNullOrEmpty(id)?AVSpeechSynthesisVoice.FromIdentifier(id):null)
-            ?? AVSpeechSynthesisVoice.FromLanguage("zh-CN");
-        u.Rate=Screens.Rate;
-        if(first && UIAccessibility.IsVoiceOverRunning) u.PreUtteranceDelay=0.65;
-        current=u;
-        if(first || announceChapter || needsRestart) Status();
+        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) Reveal(false);
+        queuedChapter=chapter;
+        queuedNextRow=n;
         needsRestart=false;
-        synth.SpeakUtterance(u);
+        EnqueueMore(s,first,announceChapter,offset);
+        if(queue.Count==0) {
+            if(chapter+1<book.Chapters.Length) Change(chapter+1,0,true);
+            else { Stop(); UI.Say("已读完全书"); }
+            return;
+        }
+        Status();
     }
-    void Stop()
+    void EnqueueMore(AVSpeechSynthesizer s,bool first,bool announceChapter,int firstOffset)
+    {
+        if(queuedChapter!=chapter) return;
+        var voiceId=State.Prefs.StringForKey("voice");
+        var voice=(!string.IsNullOrEmpty(voiceId)?AVSpeechSynthesisVoice.FromIdentifier(voiceId):null)
+            ?? AVSpeechSynthesisVoice.FromLanguage("zh-CN");
+        float rate=Screens.Rate;
+        bool isFirst=first;
+        while(queue.Count<Lookahead && queuedNextRow<Lines.Length) {
+            int idx=queuedNextRow++;
+            int startAt=isFirst?Math.Clamp(firstOffset,0,Math.Max(0,Lines[idx].Length-1)):0;
+            string prefix=isFirst && announceChapter?book.Chapters[chapter].Title+"。":"";
+            string slice=Lines[idx][startAt..];
+            if(!HasSpeakable(prefix+slice)) {
+                if(isFirst && announceChapter) { /* still try next line with chapter title */ }
+                continue;
+            }
+            var u=AVSpeechUtterance.FromString(prefix+slice);
+            u.Voice=voice;
+            u.Rate=rate;
+            if(isFirst && UIAccessibility.IsVoiceOverRunning) u.PreUtteranceDelay=0.65;
+            var item=new QueuedItem(chapter,idx,startAt,prefix.Length,u);
+            queue[u.Handle]=item;
+            if(current==null) {
+                current=u;
+                utteranceOrigin=item.Offset-item.PrefixLength;
+                sampleTime=0;
+            }
+            s.SpeakUtterance(u);
+            isFirst=false;
+        }
+    }
+    void OnSpeechStarted(long sid,AVSpeechUtterance u)
+    {
+        if(sid!=speechSession || !active || !speaking || paused || !queue.TryGetValue(u.Handle,out var item)) return;
+        retryCount=0;
+        startedUtterances.Add(u.Handle);
+        current=u;
+        utteranceOrigin=item.Offset-item.PrefixLength;
+        offset=item.Offset;
+        sampleTime=0;
+        if(item.Chapter==chapter && item.Row!=row) {
+            Save(item.Row);
+            if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) Reveal(false);
+        }
+        if(synth!=null) EnqueueMore(synth,false,false,0);
+    }
+    void OnSpeechFinished(long sid,AVSpeechUtterance u)
+    {
+        if(sid!=speechSession) return;
+        bool hadStarted=startedUtterances.Remove(u.Handle);
+        if(!queue.Remove(u.Handle,out var item)) return;
+        if(!active || !speaking || paused || loading!=null || needsRestart) return;
+        if(Expired()) return;
+        if(!hadStarted) {
+            if(retryCount<1) {
+                retryCount++;
+                ResetSynth();
+                long retrySid=speechSession;
+                NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(250),_=>{
+                    if(retrySid==speechSession && active && speaking && !paused && loading==null)
+                        Speak(item.Row,first:false,startAt:item.Offset);
+                });
+            } else {
+                Stop();
+            }
+            return;
+        }
+        if(queue.Count>0) {
+            if(synth!=null) EnqueueMore(synth,false,false,0);
+            return;
+        }
+        if(queuedNextRow<Lines.Length && synth!=null) {
+            EnqueueMore(synth,false,false,0);
+            if(queue.Count>0) return;
+        }
+        if(chapter+1<book.Chapters.Length) Change(chapter+1,0,true);
+        else { Stop(); UI.Say("已读完全书"); }
+    }
+    void OnSpeechCancelled(long sid,AVSpeechUtterance u)
+    {
+        if(sid!=speechSession) return;
+        startedUtterances.Remove(u.Handle);
+        queue.Remove(u.Handle);
+    }
+    void Stop()=>Stop(deactivateSession:true);
+    void Stop(bool deactivateSession)
     {
         sleep?.Invalidate();sleep?.Dispose();sleep=null;deadline=0;
-        if(current!=null && loading!=null) loading.Cancel();
-        current=null;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
-        synth?.StopSpeaking(AVSpeechBoundary.Immediate);
+        if(speaking && loading!=null) loading.Cancel();
+        speaking=false;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
+        ResetSynth();
         SetPlayTitle("播放");
-        if(!ownsSession) return;
+        if(!deactivateSession || !ownsSession) return;
         ownsSession=false;
         foreach(var (command,token) in controls) {
             command.Enabled=false;

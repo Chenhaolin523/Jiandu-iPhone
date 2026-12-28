@@ -254,9 +254,16 @@ class Page : UITableViewController
         catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
         finally { busy=null; NavigationItem.RightBarButtonItem=old; NavigationItem.Prompt=null; }
     }
+    static UTType[] BookTypes()
+    {
+        var list=new List<UTType> {UTTypes.PlainText,UTTypes.Epub,UTTypes.Html,UTTypes.Rtf,UTTypes.Pdf};
+        foreach(var ext in new[]{"mobi","azw","azw3","prc","fb2","docx","md","markdown","xhtml"})
+            if(UTType.CreateFromExtension(ext) is {} t && !list.Contains(t)) list.Add(t);
+        return list.ToArray();
+    }
     public void Pick(bool books,Func<string,CancellationToken,Task> selected,bool backup=false,bool sources=false)
     {
-        UTType[] types=sources?[UTTypes.Json,UTTypes.PlainText,UTTypes.Zip]:backup?[UTTypes.Zip]:books?[UTTypes.PlainText,UTTypes.Epub]:[UTTypes.Json,UTTypes.PlainText];
+        UTType[] types=sources?[UTTypes.Json,UTTypes.PlainText,UTTypes.Zip]:backup?[UTTypes.Zip]:books?BookTypes():[UTTypes.Json,UTTypes.PlainText];
         var picker=new UIDocumentPickerViewController(types,true);
         picker.DidPickDocumentAtUrls+=(_,args)=> {
             if (args.Urls.FirstOrDefault()?.Path is not string path) return;

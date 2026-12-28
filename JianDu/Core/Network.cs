@@ -9,8 +9,13 @@ public static class Transport
 {
     static Transport()=>Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
     public static HttpClient Client() {
-        var client=new HttpClient(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
-            { Timeout=TimeSpan.FromSeconds(20) };
+        var handler=new HttpClientHandler {
+            AllowAutoRedirect=false,
+            UseCookies=false,
+            AutomaticDecompression=DecompressionMethods.All,
+            MaxConnectionsPerServer=8
+        };
+        var client=new HttpClient(handler) { Timeout=TimeSpan.FromSeconds(20) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ReadBox/1.0 (iOS)");
         return client;
     }
@@ -23,17 +28,20 @@ public static class Transport
     public static async Task<string> Text(HttpResponseMessage response, CancellationToken token)
     {
         response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024).WaitAsync(token);
-        var bytes=await response.Content.ReadAsByteArrayAsync(token);
+        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024).WaitAsync(token).ConfigureAwait(false);
+        var bytes=await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
         string? charset=response.Content.Headers.ContentType?.CharSet?.Trim('"','\'');
         if(string.IsNullOrWhiteSpace(charset) && response.Content.Headers.ContentType?.MediaType!="application/json") {
             var prefix=Encoding.ASCII.GetString(bytes,0,Math.Min(4096,bytes.Length));
             charset=System.Text.RegularExpressions.Regex.Match(prefix,
                 """(?i)<meta\b[^>]*?\bcharset\s*=\s*["']?([\w.-]+)""",System.Text.RegularExpressions.RegexOptions.None,TimeSpan.FromMilliseconds(100)).Groups[1].Value;
         }
-        if(charset?.ToLowerInvariant() is "gbk" or "gb2312" or "gb_2312-80" or "gb18030" or "cp936")
+        var lower=charset?.ToLowerInvariant();
+        if(lower is "gbk" or "gb2312" or "gb_2312-80" or "gb18030" or "cp936")
             return Encoding.GetEncoding(54936).GetString(bytes);
-        return await response.Content.ReadAsStringAsync(token);
+        if(string.IsNullOrEmpty(lower) || lower is "utf-8" or "utf8")
+            return Encoding.UTF8.GetString(bytes);
+        return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
     }
 }
 
@@ -129,13 +137,13 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
                 request.Content=new ByteArrayContent(Encoding.ASCII.GetBytes(form));
                 request.Content.Headers.ContentType=new("application/x-www-form-urlencoded");
             }
-            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
             if((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is {} location) {
                 current=Link(src,current,location.OriginalString);
                 if((int)response.StatusCode is 301 or 302 or 303) form=null;
                 continue;
             }
-            return (await Transport.Text(response,token),current);
+            return (await Transport.Text(response,token).ConfigureAwait(false),current);
         }
         throw new InvalidDataException("书源重定向过多。");
     }
@@ -193,27 +201,35 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         }
         return (Expand(raw),form==null?null:Expand(form));
     }
+    public static string? SearchError(Source src,string query)
+    {
+        try {
+            var raw=src.Rule("searchUrl");
+            if(string.IsNullOrWhiteSpace(raw)) return "未配置搜索规则。";
+            var req=SearchRequest(raw,query);
+            Link(src,src.Url,req.Url);
+            return null;
+        } catch(Exception ex) { return ex.Message; }
+    }
     public async Task<Result[]> Search(Source src,string query,CancellationToken token,string? category=null)
     {
         var req=SearchRequest(category??src.Rule("searchUrl"),query);
-        var (text,finalUrl)=await Page(src,req.Url,token,req.Form);
-        return await Task.Run(()=>{
-            using var page=new RulePage(text,transform);
-            string section=category==null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
-            string Rule(string key)=>src.Rule(section,key);
-            var matches=new List<Result>();
-            foreach(var e in page.Items(Rule("bookList")).Take(60)) {
-                token.ThrowIfCancellationRequested();
-                var title=e.Field(Rule("name"));
-                var href=e.Field(Rule("bookUrl"));
-                if(title.Length==0 || href.Length==0) continue;
-                string author="",intro="";
-                try {author=e.Field(Rule("author"));} catch(InvalidDataException) {}
-                try {intro=e.Field(Rule("intro"));} catch(InvalidDataException) {}
-                matches.Add(new(src,title,author,Link(src,finalUrl,href),intro));
-            }
-            return matches.ToArray();
-        },token);
+        var (text,finalUrl)=await Page(src,req.Url,token,req.Form).ConfigureAwait(false);
+        using var page=new RulePage(text,transform);
+        string section=category==null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
+        string Rule(string key)=>src.Rule(section,key);
+        var matches=new List<Result>();
+        foreach(var e in page.Items(Rule("bookList")).Take(60)) {
+            token.ThrowIfCancellationRequested();
+            var title=e.Field(Rule("name"));
+            var href=e.Field(Rule("bookUrl"));
+            if(title.Length==0 || href.Length==0) continue;
+            string author="",intro="";
+            try {author=e.Field(Rule("author"));} catch(InvalidDataException) {}
+            try {intro=e.Field(Rule("intro"));} catch(InvalidDataException) {}
+            matches.Add(new(src,title,author,Link(src,finalUrl,href),intro));
+        }
+        return matches.ToArray();
     }
     public async Task<Book> Details(Result match,CancellationToken token)
     {

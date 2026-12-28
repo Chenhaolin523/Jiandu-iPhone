@@ -4,17 +4,10 @@ using AVFoundation;
 using ReadBox;
 using static State;
 
-sealed class SpeechEvents(Action<AVSpeechUtterance> finished,Action<NSRange,AVSpeechUtterance> tracking) : AVSpeechSynthesizerDelegate
-{
-    public override void WillSpeakRangeOfSpeechString(AVSpeechSynthesizer s,NSRange range,AVSpeechUtterance u)=>tracking(range,u);
-    public override void DidFinishSpeechUtterance(AVSpeechSynthesizer s,AVSpeechUtterance u) => finished(u);
-}
-
 partial class Reader : UITableViewController
 {
     readonly Book book;
     AVSpeechSynthesizer? synth;
-    readonly SpeechEvents events;
     readonly UIBarButtonItem play;
     readonly List<NSObject> observers=[];
     readonly HashSet<(int Chapter,int Row)> marked=[];
@@ -56,7 +49,7 @@ partial class Reader : UITableViewController
                 UI.Layout(TableView);
                 Arrange();
                 TableView.ReloadData();
-                Reveal(current==null);
+                Reveal(!speaking);
             } finally {reflowing=false;}
         });
     }
@@ -67,12 +60,6 @@ partial class Reader : UITableViewController
         this.chapter=chapter;
         this.row=Math.Clamp(row,0,Lines.Length-1);
         HidesBottomBarWhenPushed=true;
-        events=new SpeechEvents(u=>BeginInvokeOnMainThread(()=> {
-            if (current?.Handle!=u.Handle || !active || paused || loading!=null || needsRestart) return;
-            if(row+1<Lines.Length) Speak(row+1);
-            else if(chapter+1<book.Chapters.Length) Change(chapter+1,0,true);
-            else { Stop(); UI.Say("已读完全书"); }
-        }),(range,u)=>BeginInvokeOnMainThread(()=>Track(range,u)));
         SetupButtons();
         play=new(playButton);
         distance=new(distanceButton);
@@ -169,7 +156,7 @@ partial class Reader : UITableViewController
         observers.Add(nc.AddObserver(UIView.SwitchControlStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.ElementFocusedNotification,n=>{
-            if(reflowing || current!=null || loading!=null || !active) return;
+            if(reflowing || speaking || loading!=null || !active) return;
             var item=n.UserInfo?[UIView.FocusedElementKey];
             if(item is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} path)
                 ScheduleFocus(path.Section,path.Row);
@@ -183,7 +170,7 @@ partial class Reader : UITableViewController
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
             started=Environment.TickCount64;
-            if(current!=null && !Expired()) Reveal(false);
+            if(speaking && !Expired()) Reveal(false);
         }));
     }
     public override void ViewWillDisappear(bool animated)
@@ -194,7 +181,6 @@ partial class Reader : UITableViewController
         loading?.Cancel();
         lifetime.Cancel();
         Stop();
-        if(synth!=null) {synth.Delegate=null;synth.Dispose();synth=null;}
         RecordTime();
         foreach(var obs in observers) {NSNotificationCenter.DefaultCenter.RemoveObserver(obs);obs.Dispose();}
         observers.Clear();
@@ -210,7 +196,7 @@ partial class Reader : UITableViewController
         CancelPendingFocus();
         focusCommit=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(800),_=>{
             focusCommit=null;
-            if(active && current==null && loading==null && !reflowing) SelectPosition(targetChapter,targetRow);
+            if(active && !speaking && loading==null && !reflowing) SelectPosition(targetChapter,targetRow);
         });
     }
     void RecordTime()
@@ -230,7 +216,7 @@ partial class Reader : UITableViewController
     [Export("scrollViewWillEndDragging:withVelocity:targetContentOffset:")]
     public void EndDrag(UIScrollView view,CoreGraphics.CGPoint velocity,ref CoreGraphics.CGPoint target)
     {
-        if(!Paged || UIAccessibility.IsVoiceOverRunning || current!=null) return;
+        if(!Paged || UIAccessibility.IsVoiceOverRunning || speaking) return;
         var inset=view.AdjustedContentInset;
         double height=view.Bounds.Height-inset.Top-inset.Bottom;
         double start=dragStart+inset.Top;
@@ -252,7 +238,7 @@ partial class Reader : UITableViewController
     public void DragEnd(UIScrollView view,bool decelerate) { if(!decelerate) RememberScroll(); }
     void RememberScroll()
     {
-        if(active && current==null && !UIAccessibility.IsVoiceOverRunning &&
+        if(active && !speaking && !UIAccessibility.IsVoiceOverRunning &&
             TableView.IndexPathsForVisibleRows is {Length:>0} paths) {
             var first=paths.OrderBy(p=>p.Section).ThenBy(p=>p.Row).First();
             SelectPosition(first.Section,first.Row);
@@ -379,7 +365,7 @@ partial class Reader : UITableViewController
         Add("查看书签",()=>this.Push(Screens.Marks(book,Choose)));
         Add(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",()=>Bookmark(chapter,selected));
         Add("阅读与听书设置",()=>this.Push(Screens.Preferences()));
-        if(current!=null) Add("停止朗读",Stop);
+        if(speaking) Add("停止朗读",Stop);
         alert.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
         PresentViewController(alert,UI.Animate,null);
     }
@@ -396,11 +382,11 @@ partial class Reader : UITableViewController
         try {
             if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0 && !listening) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
             await LoadSection(c,task.Token);
-            if(!active || task.IsCancellationRequested || (listening && current==null)) return;
+            if(!active || task.IsCancellationRequested || (listening && !speaking)) return;
             if(listening && Expired()) return;
             SelectPosition(c,n,true);
             if(!listening) Reveal(true);
-            if(listening && !paused) Speak(n,announceChapter:true);
+            if(listening && !paused) Speak(n,first:true,announceChapter:true);
         } catch(Exception ex) {
             Stop();
             if(active) this.Notice("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);

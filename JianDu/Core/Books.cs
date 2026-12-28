@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -26,6 +27,34 @@ public record Book(string Id, string Title, string Author, Chapter[] Chapters,
 public static class Import
 {
     const int MaxFile = 24 * 1024 * 1024;
+    const int MaxDecompressed = 40 * 1024 * 1024;
+    public static readonly string[] CoreExtensions = [
+        ".txt", ".epub", ".mobi", ".azw", ".azw3", ".prc",
+        ".fb2", ".docx", ".html", ".htm", ".xhtml", ".md", ".markdown", ".rtf"
+    ];
+    public static readonly string[] AllExtensions = [..CoreExtensions, ".pdf"];
+    public static bool IsSupported(string path) =>
+        AllExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+    static string DecodeText(byte[] bytes, int? preferredCodePage = null)
+    {
+        if (bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+            using var r = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true);
+            return r.ReadToEnd();
+        }
+        if (preferredCodePage is int cp and not 65001) {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(cp).GetString(bytes);
+        }
+        try {
+            using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true), true);
+            return reader.ReadToEnd();
+        } catch (DecoderFallbackException) {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(54936).GetString(bytes);
+        }
+    }
+
     public static Book Read(string path)
     {
         if (new FileInfo(path).Length > MaxFile) throw new InvalidDataException("目前支持 24 MB 以内的书籍。");
@@ -33,18 +62,18 @@ public static class Import
         var id = Convert.ToHexString(SHA256.HashData(file));
         file.Position = 0;
         var name = Path.GetFileNameWithoutExtension(path);
-        if (Path.GetExtension(path).Equals(".epub", StringComparison.OrdinalIgnoreCase))
-            return Epub(file, id, name);
-        var bytes = File.ReadAllBytes(path);
-        string text;
-        try {
-            using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true), true);
-            text = reader.ReadToEnd();
-        } catch (DecoderFallbackException) {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            text = Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
-        }
-        return Txt(id, name, text);
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch {
+            ".epub" => Epub(file, id, name),
+            ".mobi" or ".azw" or ".azw3" or ".prc" => Mobi(File.ReadAllBytes(path), id, name),
+            ".fb2" => Fb2(file, id, name),
+            ".docx" => Docx(file, id, name),
+            ".html" or ".htm" or ".xhtml" => Html(DecodeText(File.ReadAllBytes(path)), id, name),
+            ".md" or ".markdown" => Markdown(DecodeText(File.ReadAllBytes(path)), id, name),
+            ".rtf" => Rtf(File.ReadAllBytes(path), id, name),
+            ".txt" => Txt(id, name, DecodeText(File.ReadAllBytes(path))),
+            _ => throw new InvalidDataException($"暂不支持 {ext} 格式，支持 TXT、EPUB、MOBI、AZW3、FB2、DOCX、HTML、MD、RTF 和 PDF。")
+        };
     }
 
     static readonly Regex Heading=new(
@@ -284,5 +313,446 @@ public static class Import
         if (coverItem != null && FindEntry(Resolve(coverItem))?.Length <= 1024 * 1024)
             cover = ReadEntry(Resolve(coverItem));
         return new(id, Meta("title") is { Length: > 0 } titleText ? titleText : name, Meta("creator"), chapters.ToArray(), Cover: cover, Intro: Meta("description"));
+    }
+
+    static Book Html(string markup, string id, string name, string author = "", string intro = "")
+    {
+        var parser = new HtmlParser();
+        using var doc = parser.ParseDocument(markup);
+        var root = doc.Body ?? doc.DocumentElement ?? throw new InvalidDataException("没有找到可阅读的正文。");
+        string title = doc.Title?.Trim() is { Length: > 0 } t ? t : name;
+        var markers = new Dictionary<IElement, string>();
+        foreach (var e in root.QuerySelectorAll("h1,h2,h3,h4,.chapter-title,.chapterTitle")) {
+            string text = e.TextContent.Trim();
+            if (text.Length is > 0 and <= 120) markers.TryAdd(e, text);
+        }
+        if (markers.Count < 2) {
+            var blockHeadings = root.QuerySelectorAll("p,div").Where(e =>
+                !e.Children.Any(c => c.LocalName is "p" or "div" or "section" or "article"))
+                .Select(e => (El: e, Text: e.TextContent.Trim()))
+                .Where(x => x.Text.Length is > 0 and <= 95 && IsHeading(x.Text)).ToList();
+            if (blockHeadings.Count >= 2)
+                foreach (var (el, text) in blockHeadings) markers.TryAdd(el, text);
+        }
+        if (markers.Count == 0) {
+            var lines = Body(root);
+            if (lines.Length == 0) throw new InvalidDataException("没有找到可阅读的正文。");
+            var parsed = Txt(id, title, string.Join('\n', lines));
+            return parsed with { Author = author, Intro = intro };
+        }
+        var chapters = new List<Chapter>();
+        string current = "正文";
+        void Finish(string[] lines)
+        {
+            if (lines.Length == 0) return;
+            if (lines.Length > 1 && lines[0] == current) lines = lines[1..];
+            chapters.Add(new(current.Length > 0 ? current : $"第 {chapters.Count + 1} 节", lines));
+        }
+        var tail = Extract(root, (element, buffer) => {
+            if (markers.TryGetValue(element, out var label)) {
+                if (buffer.Length > 0) { Finish(Paragraphs(buffer)); buffer.Clear(); }
+                current = label;
+            } else if (element.LocalName.EndsWith("pagebreak", StringComparison.OrdinalIgnoreCase) && buffer.Length > 0) {
+                Finish(Paragraphs(buffer)); buffer.Clear();
+                current = $"第 {chapters.Count + 1} 节";
+            }
+        });
+        Finish(tail);
+        if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的正文。");
+        return new(id, title, author, chapters.ToArray(), Intro: intro);
+    }
+
+    static Book Mobi(byte[] data, string id, string name)
+    {
+        if (data.Length < 86) throw new InvalidDataException("MOBI/AZW 文件头不完整。");
+        int numRecords = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(76, 2));
+        if (numRecords < 2 || 78 + numRecords * 8 > data.Length)
+            throw new InvalidDataException("MOBI/AZW 记录表无效。");
+        var offsets = new int[numRecords + 1];
+        for (int i = 0; i < numRecords; i++) {
+            uint off = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(78 + i * 8, 4));
+            if (off > (uint)data.Length || (i > 0 && off < (uint)offsets[i - 1]))
+                throw new InvalidDataException("MOBI/AZW 记录偏移无效。");
+            offsets[i] = (int)off;
+        }
+        offsets[numRecords] = data.Length;
+        var rec0 = data.AsSpan(offsets[0], offsets[1] - offsets[0]);
+        if (rec0.Length < 16) throw new InvalidDataException("MOBI/AZW 头部损坏。");
+        ushort compression = BinaryPrimitives.ReadUInt16BigEndian(rec0[..2]);
+        ushort textRecords = BinaryPrimitives.ReadUInt16BigEndian(rec0.Slice(8, 2));
+        ushort encryption = BinaryPrimitives.ReadUInt16BigEndian(rec0.Slice(12, 2));
+        if (encryption != 0) throw new InvalidDataException("不支持带 DRM 加密的电子书，请使用无加密版本。");
+        if (compression == 17480) throw new InvalidDataException("暂不支持 HuffCDIC 压缩的 MOBI/AZW 文件，请转换为 EPUB 或 TXT 后导入。");
+        if (compression is not (1 or 2)) throw new InvalidDataException("不支持的 MOBI 压缩格式。");
+
+        string title = name, author = "", intro = "";
+        int encodingCp = 65001;
+        uint extraFlags = 0;
+        if (rec0.Length >= 132 && Encoding.ASCII.GetString(rec0.Slice(16, 4)) == "MOBI") {
+            uint headerLen = BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(20, 4));
+            uint enc = BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(28, 4));
+            if (enc == 1252) encodingCp = 1252;
+            else if (enc == 65001) encodingCp = 65001;
+            int fullOffset = (int)BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(84, 4));
+            int fullLen = (int)BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(88, 4));
+            if (fullOffset > 0 && fullLen > 0 && fullOffset + fullLen <= rec0.Length) {
+                var t = DecodeText(rec0.Slice(fullOffset, fullLen).ToArray(), encodingCp).Trim('\0', ' ', '\r', '\n');
+                if (t.Length > 0) title = t;
+            }
+            if (headerLen >= 228 && rec0.Length >= 244)
+                extraFlags = BinaryPrimitives.ReadUInt16BigEndian(rec0.Slice(242, 2));
+            uint exthFlags = BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(128, 4));
+            int exthStart = 16 + (int)headerLen;
+            if ((exthFlags & 0x40) != 0 && exthStart + 12 <= rec0.Length &&
+                Encoding.ASCII.GetString(rec0.Slice(exthStart, 4)) == "EXTH") {
+                int exthCount = (int)BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(exthStart + 8, 4));
+                int pos = exthStart + 12;
+                for (int i = 0; i < exthCount && pos + 8 <= rec0.Length; i++) {
+                    uint recType = BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(pos, 4));
+                    int recLen = (int)BinaryPrimitives.ReadUInt32BigEndian(rec0.Slice(pos + 4, 4));
+                    if (recLen < 8 || pos + recLen > rec0.Length) break;
+                    var valBytes = rec0.Slice(pos + 8, recLen - 8).ToArray();
+                    if (recType == 100 && author == "") author = DecodeText(valBytes, encodingCp).Trim('\0', ' ', '\r', '\n');
+                    else if (recType == 103 && intro == "") intro = DecodeText(valBytes, encodingCp).Trim('\0', ' ', '\r', '\n');
+                    else if (recType == 503) {
+                        var updated = DecodeText(valBytes, encodingCp).Trim('\0', ' ', '\r', '\n');
+                        if (updated.Length > 0) title = updated;
+                    }
+                    pos += recLen;
+                }
+            }
+        }
+        int lastTextRecord = Math.Min(numRecords - 1, (int)textRecords);
+        using var output = new MemoryStream();
+        for (int r = 1; r <= lastTextRecord; r++) {
+            var span = data.AsSpan(offsets[r], offsets[r + 1] - offsets[r]);
+            int len = StripMobiTrailing(span, extraFlags);
+            if (len <= 0) continue;
+            var payload = span[..len];
+            if (compression == 1) {
+                if (output.Length + payload.Length > MaxDecompressed) throw new InvalidDataException("电子书解压后过大。");
+                output.Write(payload);
+            } else {
+                DecompressPalmDoc(payload, output);
+            }
+        }
+        string decoded = DecodeText(output.ToArray(), encodingCp);
+        bool looksHtml = decoded.Contains("<p", StringComparison.OrdinalIgnoreCase) ||
+            decoded.Contains("<div", StringComparison.OrdinalIgnoreCase) ||
+            decoded.Contains("<br", StringComparison.OrdinalIgnoreCase) ||
+            decoded.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
+            decoded.Contains("<body", StringComparison.OrdinalIgnoreCase);
+        if (looksHtml) return Html(decoded, id, title, author, intro);
+        return Txt(id, title, decoded) with { Author = author, Intro = intro };
+    }
+
+    static int StripMobiTrailing(ReadOnlySpan<byte> rec, uint flags)
+    {
+        int len = rec.Length;
+        uint f = flags >> 1;
+        while (f != 0 && len > 0) {
+            if ((f & 1) != 0) {
+                int size = 0, shift = 0, pos = len - 1;
+                while (pos >= 0 && shift < 28) {
+                    byte b = rec[pos--];
+                    size |= (b & 0x7F) << shift;
+                    shift += 7;
+                    if ((b & 0x80) != 0) break;
+                }
+                if (size > 0 && size <= len) len -= size;
+            }
+            f >>= 1;
+        }
+        if ((flags & 1) != 0 && len > 0) {
+            int overlap = (rec[len - 1] & 0x03) + 1;
+            if (overlap <= len) len -= overlap;
+        }
+        return len;
+    }
+
+    static void DecompressPalmDoc(ReadOnlySpan<byte> src, MemoryStream dst)
+    {
+        int i = 0;
+        while (i < src.Length) {
+            if (dst.Length > MaxDecompressed) throw new InvalidDataException("电子书解压后过大。");
+            byte b = src[i++];
+            if (b == 0 || (b >= 0x09 && b <= 0x7F)) {
+                dst.WriteByte(b);
+            } else if (b <= 0x08) {
+                int count = Math.Min(b, src.Length - i);
+                if (count > 0) { dst.Write(src.Slice(i, count)); i += count; }
+            } else if (b >= 0xC0) {
+                dst.WriteByte((byte)' ');
+                dst.WriteByte((byte)(b ^ 0x80));
+            } else {
+                if (i >= src.Length) break;
+                int pair = (b << 8) | src[i++];
+                int dist = (pair >> 3) & 0x7FF;
+                int length = (pair & 0x07) + 3;
+                if (dist == 0 || dist > dst.Length) continue;
+                var buf = dst.GetBuffer();
+                for (int k = 0; k < length; k++) {
+                    long pos = dst.Length - dist;
+                    byte copied = pos >= 0 && pos < buf.Length ? buf[pos] : (byte)0;
+                    dst.WriteByte(copied);
+                    buf = dst.GetBuffer();
+                }
+            }
+        }
+    }
+
+    static Book Fb2(Stream stream, string id, string name)
+    {
+        using var r = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+        var doc = XDocument.Load(r);
+        var titleInfo = doc.Descendants().FirstOrDefault(x => x.Name.LocalName == "title-info");
+        string title = titleInfo?.Elements().FirstOrDefault(x => x.Name.LocalName == "book-title")?.Value.Trim() is { Length: > 0 } bt ? bt : name;
+        var authorEl = titleInfo?.Elements().FirstOrDefault(x => x.Name.LocalName == "author");
+        string author = authorEl == null ? "" : string.Join(" ", new[] {
+            authorEl.Elements().FirstOrDefault(x => x.Name.LocalName == "first-name")?.Value.Trim(),
+            authorEl.Elements().FirstOrDefault(x => x.Name.LocalName == "middle-name")?.Value.Trim(),
+            authorEl.Elements().FirstOrDefault(x => x.Name.LocalName == "last-name")?.Value.Trim(),
+            authorEl.Elements().FirstOrDefault(x => x.Name.LocalName == "nickname")?.Value.Trim()
+        }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        string intro = titleInfo?.Elements().FirstOrDefault(x => x.Name.LocalName == "annotation") is { } ann
+            ? string.Join("\n", ann.Descendants().Where(x => x.Name.LocalName == "p").Select(x => x.Value.Trim()).Where(s => s.Length > 0))
+            : "";
+        var chapters = new List<Chapter>();
+        void CollectSection(XElement section)
+        {
+            var titleEl = section.Elements().FirstOrDefault(x => x.Name.LocalName == "title");
+            string secTitle = titleEl == null ? "" : string.Join(" ", titleEl.Descendants()
+                .Where(x => x.Name.LocalName == "p").Select(x => x.Value.Trim()).Where(s => s.Length > 0));
+            var lines = new List<string>();
+            foreach (var child in section.Elements()) {
+                string tag = child.Name.LocalName;
+                if (tag == "title") continue;
+                if (tag == "section") {
+                    if (lines.Count > 0) {
+                        chapters.Add(new(secTitle.Length > 0 ? secTitle : $"第 {chapters.Count + 1} 节", lines.ToArray()));
+                        lines.Clear();
+                    }
+                    CollectSection(child);
+                } else if (tag is "p" or "subtitle" or "v" or "text-author") {
+                    string t = child.Value.Trim();
+                    if (t.Length > 0) lines.AddRange(SplitLong(t));
+                } else if (tag is "epigraph" or "cite" or "poem" or "stanza") {
+                    foreach (var p in child.Descendants().Where(x => x.Name.LocalName is "p" or "v" or "text-author")) {
+                        string t = p.Value.Trim();
+                        if (t.Length > 0) lines.AddRange(SplitLong(t));
+                    }
+                }
+            }
+            if (lines.Count > 0)
+                chapters.Add(new(secTitle.Length > 0 ? secTitle : $"第 {chapters.Count + 1} 节", lines.ToArray()));
+        }
+        var bodies = doc.Descendants().Where(x => x.Name.LocalName == "body").ToList();
+        foreach (var body in bodies) {
+            var sections = body.Elements().Where(x => x.Name.LocalName == "section").ToList();
+            if (sections.Count > 0) foreach (var s in sections) CollectSection(s);
+            else CollectSection(body);
+        }
+        if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的 FB2 正文。");
+        return new(id, title, author, chapters.ToArray(), Intro: intro);
+    }
+
+    static Book Docx(Stream stream, string id, string name)
+    {
+        using var zip = new ZipArchive(stream);
+        if (zip.Entries.Count > 4000) throw new InvalidDataException("DOCX 文件条目过多。");
+        XDocument? ReadXml(string entryName)
+        {
+            var entry = zip.GetEntry(entryName) ?? zip.Entries.FirstOrDefault(e => e.FullName.Equals(entryName, StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return null;
+            if (entry.Length > MaxDecompressed) throw new InvalidDataException("DOCX 解压后过大。");
+            using var s = entry.Open();
+            using var r = XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+            return XDocument.Load(r);
+        }
+        var doc = ReadXml("word/document.xml") ?? throw new InvalidDataException("DOCX 缺少正文内容。");
+        var core = ReadXml("docProps/core.xml");
+        string title = core?.Descendants().FirstOrDefault(x => x.Name.LocalName == "title")?.Value.Trim() is { Length: > 0 } t ? t : name;
+        string author = core?.Descendants().FirstOrDefault(x => x.Name.LocalName == "creator")?.Value.Trim() ?? "";
+        string intro = core?.Descendants().FirstOrDefault(x => x.Name.LocalName == "description")?.Value.Trim() ?? "";
+        var chapters = new List<Chapter>();
+        var lines = new List<string>();
+        string currentTitle = "正文";
+        void Save()
+        {
+            if (lines.Count > 0) chapters.Add(new(currentTitle, lines.ToArray()));
+            lines.Clear();
+        }
+        foreach (var p in doc.Descendants().Where(x => x.Name.LocalName == "p")) {
+            var style = p.Elements().FirstOrDefault(x => x.Name.LocalName == "pPr")
+                ?.Elements().FirstOrDefault(x => x.Name.LocalName == "pStyle")
+                ?.Attributes().FirstOrDefault(a => a.Name.LocalName == "val")?.Value ?? "";
+            var sb = new StringBuilder();
+            foreach (var node in p.Descendants()) {
+                if (node.Name.LocalName == "t") sb.Append(node.Value);
+                else if (node.Name.LocalName == "tab") sb.Append(' ');
+                else if (node.Name.LocalName == "br") sb.Append('\n');
+            }
+            foreach (var raw in sb.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) {
+                bool isStyleHeading = style.StartsWith("Heading", StringComparison.OrdinalIgnoreCase) ||
+                    style.StartsWith("Title", StringComparison.OrdinalIgnoreCase) ||
+                    style.Contains("标题") || style.Equals("1") || style.Equals("2");
+                if ((isStyleHeading && raw.Length <= 95) || IsHeading(raw)) {
+                    Save();
+                    currentTitle = raw;
+                } else {
+                    lines.AddRange(SplitLong(raw));
+                }
+            }
+        }
+        Save();
+        if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的 DOCX 正文。");
+        return new(id, title, author, chapters.ToArray(), Intro: intro);
+    }
+
+    static readonly Regex MdImage = new(@"!\[([^\]]*)\]\([^)]*\)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    static readonly Regex MdLink = new(@"\[([^\]]+)\]\([^)]*\)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    static readonly Regex MdInline = new(@"(\*\*|__|\*|_|~~|`)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    static Book Markdown(string text, string id, string name)
+    {
+        var chapters = new List<Chapter>();
+        var lines = new List<string>();
+        string title = "正文";
+        string bookTitle = name;
+        bool inCodeFence = false;
+        void Save()
+        {
+            if (lines.Count > 0) chapters.Add(new(title, lines.ToArray()));
+            lines.Clear();
+        }
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is string raw) {
+            var line = raw.Trim();
+            if (line.StartsWith("```") || line.StartsWith("~~~")) { inCodeFence = !inCodeFence; continue; }
+            if (line.Length == 0) continue;
+            if (!inCodeFence && line.StartsWith('#')) {
+                int hashes = 0;
+                while (hashes < line.Length && line[hashes] == '#') hashes++;
+                if (hashes is >= 1 and <= 6 && (hashes == line.Length || line[hashes] == ' ')) {
+                    string heading = line[hashes..].Trim().TrimEnd('#').Trim();
+                    if (heading.Length > 0) {
+                        if (hashes == 1 && chapters.Count == 0 && lines.Count == 0 && bookTitle == name) bookTitle = heading;
+                        Save();
+                        title = heading;
+                        continue;
+                    }
+                }
+            }
+            if (!inCodeFence) {
+                if (line is "---" or "***" or "___") continue;
+                if (line.StartsWith("> ")) line = line[2..].TrimStart();
+                else if (line.StartsWith("- ") || line.StartsWith("* ")) line = line[2..].TrimStart();
+                line = MdImage.Replace(line, "$1");
+                line = MdLink.Replace(line, "$1");
+                line = MdInline.Replace(line, "");
+            }
+            if (line.Length == 0) continue;
+            if (!inCodeFence && IsHeading(line)) { Save(); title = line; }
+            else lines.AddRange(SplitLong(line));
+        }
+        Save();
+        if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的正文。");
+        return new(id, bookTitle, "", chapters.ToArray());
+    }
+
+    static readonly HashSet<string> RtfSkipDestinations = new(StringComparer.OrdinalIgnoreCase) {
+        "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "headerl",
+        "headerr", "headerf", "footer", "footerl", "footerr", "footerf", "listtable",
+        "listoverridetable", "revtbl", "rsidtbl", "generator", "fldinst", "datastore",
+        "themedata", "colorschememapping", "latentstyles"
+    };
+    static Book Rtf(byte[] bytes, string id, string name)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        string raw = Encoding.Latin1.GetString(bytes);
+        var output = new StringBuilder();
+        var hexBuf = new List<byte>();
+        int codePage = 54936;
+        var ucStack = new Stack<int>();
+        var skipStack = new Stack<bool>();
+        int uc = 1;
+        bool skipping = false;
+        int skipChars = 0;
+
+        void FlushHex()
+        {
+            if (hexBuf.Count == 0) return;
+            var arr = hexBuf.ToArray();
+            hexBuf.Clear();
+            if (!skipping) output.Append(Encoding.GetEncoding(codePage).GetString(arr));
+        }
+
+        for (int i = 0; i < raw.Length; i++) {
+            char ch = raw[i];
+            if (ch == '{') {
+                FlushHex();
+                ucStack.Push(uc);
+                skipStack.Push(skipping);
+                continue;
+            }
+            if (ch == '}') {
+                FlushHex();
+                uc = ucStack.Count > 0 ? ucStack.Pop() : 1;
+                skipping = skipStack.Count > 0 && skipStack.Pop();
+                continue;
+            }
+            if (ch is '\r' or '\n') continue;
+            if (ch == '\\') {
+                if (i + 1 >= raw.Length) break;
+                char next = raw[i + 1];
+                if (next == '\'') {
+                    i += 2;
+                    if (i + 1 < raw.Length && int.TryParse(raw.AsSpan(i, 2), System.Globalization.NumberStyles.HexNumber, null, out int hex)) {
+                        i++;
+                        if (skipChars > 0) skipChars--;
+                        else if (!skipping) hexBuf.Add((byte)hex);
+                    }
+                    continue;
+                }
+                FlushHex();
+                if (next == '*') { skipping = true; i++; continue; }
+                if (next is '\\' or '{' or '}') {
+                    i++;
+                    if (skipChars > 0) skipChars--;
+                    else if (!skipping) output.Append(next);
+                    continue;
+                }
+                if (next == '~') { i++; if (!skipping) output.Append(' '); continue; }
+                if (next == '\r' || next == '\n') { i++; if (!skipping) output.Append('\n'); continue; }
+                if (!char.IsAsciiLetter(next)) { i++; continue; }
+                int wordStart = i + 1;
+                int j = wordStart;
+                while (j < raw.Length && char.IsAsciiLetter(raw[j])) j++;
+                string word = raw[wordStart..j];
+                int numStart = j;
+                if (j < raw.Length && (raw[j] == '-' || char.IsAsciiDigit(raw[j]))) {
+                    j++;
+                    while (j < raw.Length && char.IsAsciiDigit(raw[j])) j++;
+                }
+                int? param = j > numStart && int.TryParse(raw[numStart..j], out int parsed) ? parsed : null;
+                if (j < raw.Length && raw[j] == ' ') j++;
+                i = j - 1;
+                if (RtfSkipDestinations.Contains(word)) { skipping = true; continue; }
+                if (word == "ansicpg" && param is int cp) codePage = cp == 936 ? 54936 : cp;
+                else if (word == "uc" && param is int ucv and >= 0 and <= 8) uc = ucv;
+                else if (word == "u" && param is int code) {
+                    if (!skipping) output.Append((char)(code < 0 ? code + 65536 : code));
+                    skipChars = uc;
+                } else if (!skipping) {
+                    if (word is "par" or "line" or "page" or "sect") output.Append('\n');
+                    else if (word == "tab") output.Append(' ');
+                }
+                continue;
+            }
+            FlushHex();
+            if (skipChars > 0) { skipChars--; continue; }
+            if (!skipping) output.Append(ch);
+        }
+        FlushHex();
+        return Txt(id, name, output.ToString());
     }
 }

@@ -119,9 +119,9 @@ partial class Reader
         remote.NextTrackCommand.Enabled=!timed;
         remote.PreviousTrackCommand.Enabled=!timed;
     }
-    void Track(Foundation.NSRange range,AVFoundation.AVSpeechUtterance u)
+    void Track(long sid,Foundation.NSRange range,AVFoundation.AVSpeechUtterance u)
     {
-        if(current?.Handle!=u.Handle || paused || needsRestart || loading!=null) return;
+        if(sid!=speechSession || current?.Handle!=u.Handle || paused || needsRestart || loading!=null) return;
         int pos=(int)range.Location+utteranceOrigin;
         if(pos<0 || pos>=Lines[row].Length) return;
         offset=pos;
@@ -140,7 +140,7 @@ partial class Reader
         loading=task;
         var unit=Unit;
         var from=new Cursor(chapter,row,offset);
-        bool playing=current!=null;
+        bool playing=speaking;
         bool moved=false,chapterChanged=false;
         try {
             async Task<string[]> Load(int c) {
@@ -157,7 +157,7 @@ partial class Reader
             if(!active || task.IsCancellationRequested) return;
             if(playing) {
                 needsRestart=true;
-                synth?.StopSpeaking(AVFoundation.AVSpeechBoundary.Immediate);
+                ResetSynth();
             }
             chapterChanged=to.Chapter!=from.Chapter;
             SelectPosition(to.Chapter,to.Row,true);
@@ -172,8 +172,8 @@ partial class Reader
             else if(active) UI.Say("跳转已超时");
         } finally {
             loading=null;
-            if(moved && playing && current!=null && !paused && active)
-                Speak(row,announceChapter:chapterChanged,startAt:offset);
+            if(moved && playing && speaking && !paused && active)
+                Speak(row,first:true,announceChapter:chapterChanged,startAt:offset);
         }
     }
 }

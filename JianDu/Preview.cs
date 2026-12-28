@@ -88,8 +88,32 @@ static class Preview
             await Task.Delay(500);
             if(reader.TableView.VisibleCells.Length==0) throw new Exception("Return to reader failed");
             nav.PopToRootViewController(false);
-            nav.PushViewController(Screens.Sources(),false);
+            var discoverNav=(UINavigationController)tabs.ViewControllers![1];
+            var discoverPage=(Page)discoverNav.ViewControllers![0];
+            discoverPage.Refresh();
+            for(int i=0;i<discoverPage.RowsInSection(discoverPage.TableView,0);i++) {
+                var c=discoverPage.GetCell(discoverPage.TableView,Foundation.NSIndexPath.FromRowSection(i,0));
+                if(c.AccessibilityLabel is "管理书源" or "从链接导入书源")
+                    throw new Exception("Discover should not expose "+c.AccessibilityLabel);
+            }
+            var demoSource=Source.Parse("""
+                {"bookSourceName":"示例书源","bookSourceUrl":"https://demo.invalid","searchUrl":"/s?q={{key}}",
+                 "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},
+                 "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}}
+                """).Single();
+            State.Db.SaveSources([demoSource]);
+            var sourcesPage=Screens.Sources();
+            nav.PushViewController(sourcesPage,false);
             await Verify("sources");
+            bool foundDeleteRotor=false;
+            for(int i=0;i<sourcesPage.RowsInSection(sourcesPage.TableView,0);i++) {
+                var cell=sourcesPage.GetCell(sourcesPage.TableView,Foundation.NSIndexPath.FromRowSection(i,0));
+                if(cell.AccessibilityLabel=="示例书源" && cell.AccessibilityCustomActions?.Any(a=>a.Name=="删除书源")==true)
+                    foundDeleteRotor=true;
+            }
+            State.Db.RemoveSource(demoSource.Url);
+            if(!foundDeleteRotor) throw new Exception("Missing VoiceOver delete rotor on source row");
+            report.Add("Discover cleanup and Sources VoiceOver delete rotor OK");
             nav.PopToRootViewController(false);
             var stressFull=sample with {Id="preview-paging",Chapters=Enumerable.Range(0,1922)
                 .Select(i=>new Chapter($"第 {i+1} 章",Enumerable.Repeat(sample.Chapters[0].Paragraphs[0],16).ToArray())).ToArray()};
