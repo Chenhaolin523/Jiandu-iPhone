@@ -5,6 +5,64 @@ using ReadBox;
 // Compiled only for simulator CI. All content here comes from the built-in sample.
 static class Preview
 {
+    public static async void Startup(UIWindow window)
+    {
+        string folder=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        try {
+            await Task.Delay(1500);
+            if(window.RootViewController is not RootTabController tabs ||
+               tabs.ViewControllers is not { Length:3 } pages)
+                throw new Exception("Missing ReadBox tabs");
+            var log=new List<string>();
+            foreach(int i in new[]{0,1,2,0}) {
+                tabs.SelectedIndex=i;
+                await Task.Delay(450);
+                window.LayoutIfNeeded();
+                var nav=(UINavigationController)pages[i];
+                var page=(Page)nav.TopViewController!;
+                var player=tabs.MiniBar;
+                var bar=tabs.TabBar;
+                if(page.Title!=new[]{"书架","发现","设置"}[i] || page.TableView.VisibleCells.Length==0 ||
+                   player.Window!=window || player.Hidden || player.AccessibilityElementsHidden ||
+                   bar.Window!=window || bar.Hidden)
+                    throw new Exception($"Tab {i} did not appear with its mini player");
+                var p=player.ConvertRectToView(player.Bounds,window);
+                var b=bar.ConvertRectToView(bar.Bounds,window);
+                log.Add($"{page.Title} player={p} tabBar={b}");
+                if(p.Height<44 || p.Width<200 || p.Y<0 || p.Y+p.Height>b.Y+1 ||
+                   nav.AdditionalSafeAreaInsets.Bottom+1<p.Height)
+                    throw new Exception("Player or tab bar overlaps: "+log[^1]);
+            }
+            var book=State.Db.Open(Book.Sample.Id);
+            if(book.Chapters.Length!=2 || book.Chapters[1].Paragraphs.Length!=3)
+                throw new Exception("Sample text missing");
+            if(Foundation.NSProcessInfo.ProcessInfo.Arguments.Contains("--upgraded")) {
+                var entry=State.Db.Shelf().Single(e=>e.Id==book.Id);
+                if(entry.At.Chapter!=1 || entry.At.Row!=2 || entry.Seconds!=91 ||
+                   State.Db.Marks(book.Id).Single().Label!="legacy mark" ||
+                   State.Db.Sources().Single().Url!="https://legacy.invalid" ||
+                   State.Db.History().Count!=0)
+                    throw new Exception("Upgrade changed saved data");
+                log.Add("Build 7 schema: text, position, time, bookmark, source and history OK");
+            }
+            var shelf=(UINavigationController)pages[0];
+            shelf.PushViewController(new Reader(book,0,0),false);
+            await Task.Delay(700);
+            if(shelf.TopViewController is not Reader reader || reader.TableView.VisibleCells.Length==0 ||
+               !tabs.MiniBar.Hidden || !tabs.MiniBar.AccessibilityElementsHidden)
+                throw new Exception("Cannot open reader or hide mini player");
+            shelf.PopToRootViewController(false);
+            await Task.Delay(700);
+            if(tabs.MiniBar.Hidden || tabs.MiniBar.AccessibilityElementsHidden || shelf.TopViewController?.Title!="书架")
+                throw new Exception("Mini player missing on return to shelf");
+            log.Add("Reader and return to shelf OK");
+            File.WriteAllLines(Path.Combine(folder,"startup-ok.txt"),log);
+        } catch(Exception ex) {
+            string error=Path.Combine(folder,"startup-error.txt");
+            if(!File.Exists(error)) File.WriteAllText(error,ex.ToString());
+        }
+    }
+
     public static async void Run(UIWindow window)
     {
         var root=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -34,7 +92,7 @@ static class Preview
                 using var renderer=new UIGraphicsImageRenderer(window.Bounds.Size);
                 using var snapshot=renderer.CreateImage(_=>window.DrawViewHierarchy(window.Bounds,true));
                 using var data=snapshot.AsPNG() ?? throw new Exception("Missing PNG");
-                if(!data.Save(Path.Combine(root,page+".png"),true)) throw new Exception("Cannot save snapshot");
+                if(!data.Save(Foundation.NSUrl.FromFilename(Path.Combine(root,page+".png")),true)) throw new Exception("Cannot save snapshot");
                 Report(page,string.Join("\n",report));
                 await Task.Delay(350);
             }

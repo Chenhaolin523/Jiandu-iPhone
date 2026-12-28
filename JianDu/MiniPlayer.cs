@@ -187,6 +187,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
 {
     readonly MiniPlayerBar miniBar=new();
     const float BarHeight=60f;
+    NSLayoutConstraint? playerBottom;
     bool barVisible=true;
 
     public MiniPlayerBar MiniBar => miniBar;
@@ -194,11 +195,15 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        View!.AddSubview(miniBar);
+        var root=View!;
+        root.AddSubview(miniBar);
+        // UIKit can attach or replace the system tab bar after ViewDidLoad.
+        // Constrain only to the player's own parent, never to UIKit's transient bar.
+        playerBottom=miniBar.BottomAnchor.ConstraintEqualTo(root.BottomAnchor);
         NSLayoutConstraint.ActivateConstraints([
-            miniBar.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor),
-            miniBar.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor),
-            miniBar.BottomAnchor.ConstraintEqualTo(TabBar.TopAnchor),
+            miniBar.LeadingAnchor.ConstraintEqualTo(root.LeadingAnchor),
+            miniBar.TrailingAnchor.ConstraintEqualTo(root.TrailingAnchor),
+            playerBottom,
             miniBar.HeightAnchor.ConstraintGreaterThanOrEqualTo(BarHeight)
         ]);
         miniBar.OpenReader=OpenCurrentBook;
@@ -230,7 +235,15 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     public override void ViewDidLayoutSubviews()
     {
         base.ViewDidLayoutSubviews();
-        View?.BringSubviewToFront(miniBar);
+        if(View is not {} root || playerBottom==null) return;
+        root.BringSubviewToFront(miniBar);
+        nfloat bottom=root.SafeAreaInsets.Bottom;
+        if(barVisible && !TabBar.Hidden && TabBar.IsDescendantOfView(root)) {
+            var bar=TabBar.ConvertRectToView(TabBar.Bounds,root);
+            if(bar.Height>0 && bar.Y>root.Bounds.Y+root.Bounds.Height/2)
+                bottom=(nfloat)Math.Max(bottom,root.Bounds.Y+root.Bounds.Height-bar.Y);
+        }
+        if(playerBottom.Constant!=-bottom) playerBottom.Constant=-bottom;
         UpdateInsets();
     }
     void UpdateMiniBarVisibility(UIViewController? incoming=null)
@@ -240,6 +253,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         barVisible=show;
         miniBar.Hidden=!show;
         miniBar.AccessibilityElementsHidden=!show;
+        if(IsViewLoaded) View?.SetNeedsLayout();
         UpdateInsets();
     }
     void UpdateInsets()

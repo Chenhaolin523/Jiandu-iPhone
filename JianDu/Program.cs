@@ -23,6 +23,7 @@ public class ReaderScene : UIWindowSceneDelegate
     public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions options)
     {
         Window = new UIWindow((UIWindowScene)scene);
+        bool libraryReady=false;
         try {
             SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"JianDu");
@@ -33,6 +34,7 @@ public class ReaderScene : UIWindowSceneDelegate
                 State.Db.Save(Book.Sample);
                 State.Prefs.SetBool(true,"initialized");
             }
+            libraryReady=true;
             var tabs = new RootTabController();
             UINavigationController Tab(Page page,string icon) {
                 var nav=new UINavigationController(page) {
@@ -46,17 +48,19 @@ public class ReaderScene : UIWindowSceneDelegate
             Window.RootViewController = tabs;
         } catch (Exception ex) {
 #if READBOX_PREVIEW
-            if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review"))
+            if(NSProcessInfo.ProcessInfo.Arguments.Any(a=>a is "--layout-review" or "--startup-review"))
                 File.WriteAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"startup-error.txt"),ex.ToString());
 #endif
-            Window.RootViewController = new UINavigationController(new Page("书库无法打开",p=>
+            string title=libraryReady?"主界面无法显示":"书库无法打开";
+            Window.RootViewController = new UINavigationController(new Page(title,p=>
                 p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
         }
         Window.MakeKeyAndVisible();
         if(options?.UrlContexts is {Count:>0} incoming)
             BeginInvokeOnMainThread(()=>OpenUrlContexts(scene,incoming));
 #if READBOX_PREVIEW
-        if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review")) Preview.Run(Window);
+        if(NSProcessInfo.ProcessInfo.Arguments.Contains("--startup-review")) Preview.Startup(Window);
+        else if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review")) Preview.Run(Window);
 #endif
     }
 

@@ -1,5 +1,5 @@
 """Exercise the app with the built-in fixture in disposable iOS simulators."""
-import argparse, json, subprocess, time, plistlib
+import argparse, json, sqlite3, subprocess, time, plistlib
 from pathlib import Path
 
 def sim(*args, timeout=180):
@@ -8,7 +8,9 @@ def sim(*args, timeout=180):
 
 parser=argparse.ArgumentParser()
 parser.add_argument("device",nargs="?",choices=["compact","regular","wide"])
-device=parser.parse_args().device
+parser.add_argument("--startup-only",action="store_true")
+args=parser.parse_args()
+device=args.device
 
 out=Path("review")
 out.mkdir(exist_ok=True)
@@ -21,6 +23,42 @@ types={d["name"]:d["identifier"] for d in ios.get("supportedDeviceTypes",[])}
 if not types:
     types={d["name"]:d["identifier"] for d in json.loads(sim("list","devicetypes","-j"))["devicetypes"]}
 print("runtime",ios["identifier"],list(types),flush=True)
+def startup(udid, folder, mode):
+    # All fixtures belong to the disposable simulator created in this run.
+    for phase in ["fresh", "upgraded"]:
+        if phase=="upgraded":
+            sim("terminate",udid,bundle)
+            db,=folder.parent.rglob("library.sqlite")
+            with sqlite3.connect(db) as con:
+                assert con.execute("select id from books").fetchall()==[("demo1",)]
+                assert not con.execute("select 1 from history").fetchall()
+                # Build 7 had the same tables except for the newly added history.
+                con.execute("drop table history")
+                con.execute("update books set chapter=1,rownum=2,seconds=91,modified=1234 where id='demo1'")
+                con.execute("insert into marks values('demo1',1,2,'legacy mark')")
+                url="https://legacy.invalid"
+                con.execute("insert into sources values(?,?)",(url,json.dumps({
+                    "bookSourceUrl":url,"bookSourceName":"Legacy test","searchUrl":"/s?q={{key}}",
+                    "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},
+                    "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}})))
+            con.close()
+        ready=folder/"startup-ok.txt"
+        ready.unlink(missing_ok=True)
+        print(sim("launch",udid,bundle,"--startup-review","--"+phase,
+                  "-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)
+        start=time.monotonic()
+        while not ready.exists():
+            error=folder/"startup-error.txt"
+            if error.exists():
+                raise RuntimeError(error.read_text())
+            if time.monotonic()-start>150:
+                raise TimeoutError(phase+" launch")
+            time.sleep(.2)
+        text=ready.read_text()
+        print(phase,text,flush=True)
+        (out/f"{mode}-{phase}.txt").write_text(text)
+        sim("io",udid,"screenshot",str(out/f"{mode}-{phase}.png"))
+
 failed=[]
 for preferred,size,mode in [
     (["iPhone SE (3rd generation)","iPhone 13 mini","iPhone 16e","iPhone 17e"],"accessibility-extra-extra-extra-large","compact"),
@@ -38,6 +76,9 @@ for preferred,size,mode in [
             sim("ui",udid,"appearance","dark" if mode=="wide" else "light",timeout=300)
         sim("install",udid,str(app))
         folder=Path(sim("get_app_container",udid,bundle,"data"))/"Documents"
+        if args.startup_only:
+            startup(udid,folder,mode)
+            continue
         print(sim("launch",udid,bundle,"--layout-review","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)
         for page in ["shelf","reader","speech-start","speech-done","settings","sources","landscape","done"]:
             start=time.time()
