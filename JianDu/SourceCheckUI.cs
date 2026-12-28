@@ -52,17 +52,20 @@ sealed class SourceCheckSheet : UIViewController
         ModalPresentationStyle=UIModalPresentationStyle.PageSheet;
         ModalInPresentation=true;
         if(SheetPresentationController is {} sheet) {
-            sheet.Detents=[UISheetPresentationControllerDetent.CreateCustomDetent("source-check",_=>260f)];
+            sheet.Detents=[UISheetPresentationControllerDetent.Create("source-check",_=>new System.Runtime.InteropServices.NFloat(260))];
             sheet.PrefersGrabberVisible=true;
             sheet.PreferredCornerRadius=20;
         }
         var cfg=UIButtonConfiguration.GrayButtonConfiguration;
         cfg.Title="取消";
         cfg.CornerStyle=UIButtonConfigurationCornerStyle.Medium;
-        cancelButton=UIButton.GetButton(cfg,UIAction.Create(_=>cts.Cancel()));
-        cancelButton.TranslatesAutoresizingMaskIntoConstraints=false;
-        cancelButton.AccessibilityLabel="取消检查";
-        cancelButton.AccessibilityIdentifier="sourcecheck.cancel";
+        cancelButton=new UIButton(UIButtonType.System) {
+            Configuration=cfg,
+            TranslatesAutoresizingMaskIntoConstraints=false,
+            AccessibilityLabel="取消检查",
+            AccessibilityIdentifier="sourcecheck.cancel"
+        };
+        cancelButton.TouchUpInside+=(_,_)=>cts.Cancel();
     }
 
     public override void ViewDidLoad()

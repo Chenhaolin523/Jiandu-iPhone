@@ -69,7 +69,8 @@ partial class Reader : UITableViewController
         previous=Tool("backward.end","上一章",()=>Change(chapter-1,0));
         next=Tool("forward.end","下一章",()=>Change(chapter+1,0));
         // Standard expandable pull-up toolbar button (UIMenu pops up from the bottom-right control).
-        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
+        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,UIBarButtonItemStyle.Plain,null) {
+            Menu=BuildMoreMenu(),
             AccessibilityLabel="更多",
             Width=44,
             AccessibilityHint="展开章节导航、书签、阅读和听书设置",
