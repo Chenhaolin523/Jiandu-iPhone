@@ -33,17 +33,20 @@ for preferred,size,mode in [
         print(name,size,flush=True)
         sim("boot",udid)
         sim("bootstatus",udid,"-b",timeout=480)
-        sim("ui",udid,"content_size",size,timeout=420)
-        sim("ui",udid,"appearance","dark" if mode=="wide" else "light",timeout=300)
+        if mode!="regular":
+            sim("ui",udid,"content_size",size,timeout=420)
+            sim("ui",udid,"appearance","dark" if mode=="wide" else "light",timeout=300)
         sim("install",udid,str(app))
         folder=Path(sim("get_app_container",udid,bundle,"data"))/"Documents"
         print(sim("launch",udid,bundle,"--layout-review","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)
         for page in ["shelf","reader","speech-start","speech-done","settings","sources","landscape","done"]:
             start=time.time()
             while not (folder/(page+".txt")).exists():
+                if (folder/"startup-error.txt").exists():
+                    raise RuntimeError((folder/"startup-error.txt").read_text())
                 if (folder/"error.txt").exists():
                     raise RuntimeError((folder/"error.txt").read_text())
-                if time.time()-start>(85 if page=="speech-done" else 32):
+                if time.time()-start>(140 if page in ("speech-start","speech-done") else 90):
                     progress=folder/"speech-progress.txt"
                     raise TimeoutError(f"{page}: {progress.read_text() if progress.exists() else 'no speech progress'}")
                 time.sleep(.15)

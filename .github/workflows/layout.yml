@@ -1,6 +1,12 @@
 name: iPhone layout review
 on:
   workflow_dispatch:
+    inputs:
+      device:
+        type: choice
+        description: Simulator size
+        options: [all, regular, compact, wide]
+        default: all
 permissions:
   contents: read
 jobs:
@@ -8,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [compact, regular, wide]
+        device: ${{ fromJSON(inputs.device == 'all' && '["compact","regular","wide"]' || format('["{0}"]', inputs.device)) }}
     runs-on: xcode-27
     timeout-minutes: 42
     steps:

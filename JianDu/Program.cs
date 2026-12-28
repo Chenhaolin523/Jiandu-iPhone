@@ -45,6 +45,10 @@ public class ReaderScene : UIWindowSceneDelegate
                                               Tab(Screens.Settings(),"gearshape")]);
             Window.RootViewController = tabs;
         } catch (Exception ex) {
+#if READBOX_PREVIEW
+            if(NSProcessInfo.ProcessInfo.Arguments.Contains("--layout-review"))
+                File.WriteAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"startup-error.txt"),ex.ToString());
+#endif
             Window.RootViewController = new UINavigationController(new Page("书库无法打开",p=>
                 p.Add("请保留应用和数据，重新启动后再试。", null,ex.Message)));
         }
