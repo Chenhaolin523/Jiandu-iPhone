@@ -15,7 +15,7 @@ sealed class AdjustableButton : UIButton
             font=weighted;
         SetTitleColor(primary?UIColor.White:UIColor.Label,UIControlState.Normal);
         BackgroundColor=primary?UIColor.FromRGB(0,86,179):UIColor.SecondarySystemFill;
-        Layer.CornerRadius=10;
+        Layer.CornerRadius=14;
         Layer.MasksToBounds=true;
         TitleLabel!.Font=font;
         TitleLabel.AdjustsFontForContentSizeCategory=true;

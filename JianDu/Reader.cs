@@ -283,6 +283,7 @@ partial class Reader : UITableViewController
         });
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(10,UI.Large?12:20,10,UI.Large?12:20);
         cell.ContentConfiguration=content;
+        cell.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityIdentifier=$"reader.chapter.{c}.paragraph.{n}";
         cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;

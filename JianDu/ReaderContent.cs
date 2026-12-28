@@ -76,27 +76,32 @@ partial class Reader
     // Keep the currently visible chapter anchored when an earlier chapter expands from its 1-row stub.
     void ReloadPreservingViewport(int section)
     {
-        var anchor=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).FirstOrDefault();
+        var visible=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).ToArray();
+        var anchor=visible?.FirstOrDefault(p=>p.Section==chapter)??visible?.FirstOrDefault();
         bool above=anchor!=null && section<anchor.Section;
-        double offsetFromTop=above?TableView.RectForRowAtIndexPath(anchor!).Y-TableView.ContentOffset.Y:0;
+        double topY=TableView.ContentOffset.Y+TableView.AdjustedContentInset.Top;
+        double offsetFromTop=above?TableView.RectForRowAtIndexPath(anchor!).Y-topY:0;
         bool wasReflowing=reflowing;
         reflowing=true;
         try {
             UIView.PerformWithoutAnimation(()=>{
                 TableView.ReloadSections(NSIndexSet.FromIndex(section),UITableViewRowAnimation.None);
-                if(!above) return;
+                if(!above || anchor==null) return;
+                // ScrollToRow forces UIKit to jump directly to the target section regardless of estimated heights above it.
+                TableView.ScrollToRow(anchor,UITableViewScrollPosition.Top,false);
                 TableView.LayoutIfNeeded();
-                double newY=TableView.RectForRowAtIndexPath(anchor!).Y;
-                double min=-TableView.AdjustedContentInset.Top;
-                double max=Math.Max(min,TableView.ContentSize.Height-TableView.Bounds.Height+TableView.AdjustedContentInset.Bottom);
-                TableView.SetContentOffset(new CGPoint(TableView.ContentOffset.X,Math.Clamp(newY-offsetFromTop,min,max)),false);
-                TableView.LayoutIfNeeded();
+                if(anchor.Row==0 && offsetFromTop>1) {
+                    ScrollTo(TableView.RectForHeaderInSection(anchor.Section).Y);
+                } else if(offsetFromTop>1) {
+                    double exactRowY=TableView.RectForRowAtIndexPath(anchor).Y;
+                    ScrollTo(exactRowY-offsetFromTop);
+                }
             });
         } finally {reflowing=wasReflowing;}
     }
     public override void WillDisplay(UITableView table,UITableViewCell cell,NSIndexPath path)
     {
-        if(!active) return;
+        if(!active || reflowing) return;
         int c=path.Section;
         if(!ready.Contains(c)) Warm(c);
         else {
