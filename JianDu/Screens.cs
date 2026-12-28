@@ -12,13 +12,13 @@ static class Screens
         token.ThrowIfCancellationRequested();
         return run(db);
     },token);
-    static Book ReadBookFile(string path)
+    static Book ReadBookFile(string path,CancellationToken ct)
     {
         if(Path.GetExtension(path).Equals(".pdf",StringComparison.OrdinalIgnoreCase))
-            return ReadPdf(path);
+            return ReadPdf(path,ct);
         return Import.Read(path);
     }
-    static Book ReadPdf(string path)
+    static Book ReadPdf(string path,CancellationToken ct)
     {
         if(new FileInfo(path).Length>24*1024*1024) throw new InvalidDataException("目前支持 24 MB 以内的书籍。");
         string id;
@@ -30,9 +30,12 @@ static class Screens
         var sb=new System.Text.StringBuilder();
         nint pages=(nint)doc.PageCount;
         for(nint i=0;i<pages;i++) {
+            ct.ThrowIfCancellationRequested();
             using var page=doc.GetPage(i);
             var text=page?.Text;
-            if(!string.IsNullOrWhiteSpace(text)) { sb.AppendLine(text); sb.AppendLine(); }
+            if(string.IsNullOrWhiteSpace(text)) continue;
+            if(text.Length>20*1024*1024-sb.Length-2) throw new InvalidDataException("PDF 提取的文字过多，请分册导入。");
+            sb.AppendLine(text); sb.AppendLine();
         }
         if(sb.Length==0) throw new InvalidDataException("此 PDF 未包含可提取文字（可能是扫描版）。");
         string name=Path.GetFileNameWithoutExtension(path);
@@ -56,7 +59,7 @@ static class Screens
                 try {
                     ct.ThrowIfCancellationRequested();
                     if(local.Path is not string file) throw new IOException("文件位置不可用。");
-                    result=ReadBookFile(file);
+                    result=ReadBookFile(file,ct);
                 } catch(Exception ex) {failure=ex;}
             });
             ct.ThrowIfCancellationRequested();
@@ -85,7 +88,7 @@ static class Screens
                 p.ImportResult=null;p.Refresh();
             }),last.Summary);
             p.Add("导入本地书籍",()=>p.Pick(true,async (path,ct)=> {
-                var book=await ImportBook(()=>ReadBookFile(path),ct);
+                var book=await ImportBook(()=>ReadBookFile(path,ct),ct);
                 ct.ThrowIfCancellationRequested();
                 p.Refresh();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
@@ -536,7 +539,7 @@ static class Screens
         UIAccessibility.PostNotification(UIAccessibilityPostNotification.ScreenChanged,results.View);
         results.Work(string.IsNullOrEmpty(q)?"正在加载":$"正在搜索{q}",async ct=>{
             try {
-                // Pre-filter sources with unsupported search syntax in 0ms before touching network or semaphore.
+                // Reject unsupported syntax before acquiring a network slot.
                 var runnable=new List<Source>(sources.Length);
                 foreach(var s in sources) {
                     if(category==null && Online.SearchError(s,q) is string preErr) {
@@ -577,6 +580,8 @@ static class Screens
                 searching=false;
                 results.BeginInvokeOnMainThread(()=>{
                     results.Refresh();
+                    if(ct.IsCancellationRequested || results.NavigationController?.TopViewController!=results ||
+                       results.View?.Window==null) return;
                     int matched;
                     lock(syncLock) matched=liveBooks.Count(b=>b.Matches(q,activeScope));
                     UI.Say($"搜索完成，找到 {matched} 条结果");
@@ -587,7 +592,7 @@ static class Screens
                 results.BeginInvokeOnMainThread(results.Refresh);
                 throw;
             }
-        });
+        },streamingSearch:true);
     }
     static Page OnlineDetail(Result hit,Entry? previous)
     {

@@ -219,9 +219,18 @@ class Page : UITableViewController
             (UIAccessibilityCustomActionHandler)(_=>{Execute(action);return true;}))).ToArray();
         return cell;
     }
+    bool selectingResult;
+    Option? afterSearch;
     void Execute(Option option)
     {
-        if(NavigationController?.TopViewController!=this || PresentedViewController!=null || busy!=null) return;
+        if(NavigationController?.TopViewController!=this || PresentedViewController!=null || View?.Window==null) return;
+        if(busy!=null) {
+            if(selectingResult && afterSearch==null) {
+                afterSearch=option;
+                busy.Cancel();
+            } else UI.Say("已有任务正在处理");
+            return;
+        }
         try {option.Run();} catch(Exception ex) {this.Notice("操作未完成",ex.Message);}
     }
     public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CoreGraphics.CGPoint point)
@@ -240,19 +249,26 @@ class Page : UITableViewController
         returnTarget=(items[path.Row].Name,items[path.Row].Detail,path.Row);
         try { items[path.Row].Run?.Invoke(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
-    public async void Work(string status,Func<CancellationToken,Task> action)
+    public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false)
     {
         if (busy!=null) { UI.Say("已有任务正在处理"); return; }
         using var task = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         busy=task;
+        selectingResult=streamingSearch;
         var old=NavigationItem.RightBarButtonItem;
         NavigationItem.RightBarButtonItem=new UIBarButtonItem("取消",UIBarButtonItemStyle.Plain,(_,_)=>task.Cancel());
         NavigationItem.Prompt=status;
         UI.Say(status);
         try { await action(task.Token); }
-        catch (OperationCanceledException) { UI.Say("操作已取消或超时"); }
+        catch (OperationCanceledException) { if(afterSearch==null && View?.Window!=null) UI.Say("操作已取消或超时"); }
         catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
-        finally { busy=null; NavigationItem.RightBarButtonItem=old; NavigationItem.Prompt=null; }
+        finally {
+            busy=null; selectingResult=false;
+            NavigationItem.RightBarButtonItem=old; NavigationItem.Prompt=null;
+            var next=afterSearch;
+            afterSearch=null;
+            if(next!=null) BeginInvokeOnMainThread(()=>Execute(next));
+        }
     }
     static UTType[] BookTypes()
     {

@@ -518,8 +518,9 @@ public static class Import
             ? string.Join("\n", ann.Descendants().Where(x => x.Name.LocalName == "p").Select(x => x.Value.Trim()).Where(s => s.Length > 0))
             : "";
         var chapters = new List<Chapter>();
-        void CollectSection(XElement section)
+        void CollectSection(XElement section,int depth=0)
         {
+            if(depth>128) throw new InvalidDataException("FB2 章节嵌套过深。");
             var titleEl = section.Elements().FirstOrDefault(x => x.Name.LocalName == "title");
             string secTitle = titleEl == null ? "" : string.Join(" ", titleEl.Descendants()
                 .Where(x => x.Name.LocalName == "p").Select(x => x.Value.Trim()).Where(s => s.Length > 0));
@@ -532,7 +533,7 @@ public static class Import
                         chapters.Add(new(secTitle.Length > 0 ? secTitle : $"第 {chapters.Count + 1} 节", lines.ToArray()));
                         lines.Clear();
                     }
-                    CollectSection(child);
+                    CollectSection(child,depth+1);
                 } else if (tag is "p" or "subtitle" or "v" or "text-author") {
                     string t = child.Value.Trim();
                     if (t.Length > 0) lines.AddRange(SplitLong(t));
@@ -547,11 +548,7 @@ public static class Import
                 chapters.Add(new(secTitle.Length > 0 ? secTitle : $"第 {chapters.Count + 1} 节", lines.ToArray()));
         }
         var bodies = doc.Descendants().Where(x => x.Name.LocalName == "body").ToList();
-        foreach (var body in bodies) {
-            var sections = body.Elements().Where(x => x.Name.LocalName == "section").ToList();
-            if (sections.Count > 0) foreach (var s in sections) CollectSection(s);
-            else CollectSection(body);
-        }
+        foreach (var body in bodies) CollectSection(body);
         if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的 FB2 正文。");
         return new(id, title, author, chapters.ToArray(), Intro: intro);
     }
@@ -560,13 +557,14 @@ public static class Import
     {
         using var zip = new ZipArchive(stream);
         if (zip.Entries.Count > 4000) throw new InvalidDataException("DOCX 文件条目过多。");
+        long remaining=MaxDecompressed;
         XDocument? ReadXml(string entryName)
         {
             var entry = zip.GetEntry(entryName) ?? zip.Entries.FirstOrDefault(e => e.FullName.Equals(entryName, StringComparison.OrdinalIgnoreCase));
             if (entry == null) return null;
-            if (entry.Length > MaxDecompressed) throw new InvalidDataException("DOCX 解压后过大。");
+            if ((remaining-=entry.Length)<0) throw new InvalidDataException("DOCX 解压后过大。");
             using var s = entry.Open();
-            using var r = XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+            using var r = XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, MaxCharactersInDocument = MaxDecompressed });
             return XDocument.Load(r);
         }
         var doc = ReadXml("word/document.xml") ?? throw new InvalidDataException("DOCX 缺少正文内容。");
@@ -690,6 +688,7 @@ public static class Import
             char ch = raw[i];
             if (ch == '{') {
                 FlushHex();
+                if(ucStack.Count>=512) throw new InvalidDataException("RTF 内容嵌套过深。");
                 ucStack.Push(uc);
                 skipStack.Push(skipping);
                 continue;

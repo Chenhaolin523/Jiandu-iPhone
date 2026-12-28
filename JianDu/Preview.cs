@@ -71,6 +71,8 @@ static class Preview
             report.Add("Magic Tap responder-chain start/pause/resume controls OK");
             reader.VerifyInterruptions();
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
+            await reader.VerifySpeechQueue();
+            report.Add("Six sample paragraphs across two chapters, stale callbacks after seek and pause OK");
             var prefs=Screens.Preferences();
             nav.PushViewController(prefs,false);
             await Verify("settings");
@@ -195,6 +197,47 @@ partial class Reader
         if(chapter!=899 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==899)) throw new Exception("Previous chapter position");
         Change(900,0);
         if(chapter!=900 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Next chapter position");
+    }
+    List<(int Chapter,int Row)>? spokenRows;
+    internal async Task VerifySpeechQueue()
+    {
+        Change(0,0);
+        SetDistance((int)Jump.Paragraph);
+        Start(0);
+        long staleSession=speechSession;
+        var stale=current??throw new Exception("Empty first queue");
+        Seek(true);
+        if(row!=1 || speechSession==staleSession || current==null || current==stale)
+            throw new Exception("Seek did not replace speech queue");
+        OnSpeechStarted(staleSession,stale);
+        OnSpeechFinished(staleSession,stale);
+        OnSpeechCancelled(staleSession,stale);
+        if(!speaking || paused || chapter!=0 || row!=1 || current==stale)
+            throw new Exception("Old callback changed seek position");
+        var beforePause=current!;
+        long prior=speechSession;
+        Pause();
+        OnSpeechFinished(prior,beforePause);
+        Resume();
+        if(!speaking || paused || row!=1 || current==beforePause) throw new Exception("Pause resumed stale queue");
+        Stop();
+        SetDistance(0);
+        Change(0,0);
+        int saved=Screens.SpeechPercent;
+        try {
+            State.Prefs.SetInt(100,"speechPercent");
+            spokenRows=[];
+            Start(0);
+            for(int i=0;i<400 && speaking;i++) await Task.Delay(50);
+            var expected=book.Chapters.SelectMany((part,c)=>part.Paragraphs.Select((_,r)=>(c,r)));
+            if(speaking || !spokenRows.SequenceEqual(expected) || chapter!=1 || row!=2)
+                throw new Exception($"Speech callbacks {string.Join(",",spokenRows)}, active={speaking}, current={chapter}/{row}, queued={queue.Count}");
+        } finally {
+            spokenRows=null;
+            State.Prefs.SetInt(saved,"speechPercent");
+            Stop();
+            Change(0,0);
+        }
     }
     internal void VerifyInterruptions()
     {

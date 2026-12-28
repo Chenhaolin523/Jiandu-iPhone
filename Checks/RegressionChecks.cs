@@ -337,6 +337,14 @@ static class RegressionChecks
         check(fb2Book.Title=="星海漫游" && fb2Book.Author=="张 三" && fb2Book.Intro=="远航故事。" &&
             fb2Book.Chapters.Length==2 && fb2Book.Chapters[1].Title=="第二章 登陆","FB2 电子书解析与元数据");
 
+        File.WriteAllText(fb2File,"<FictionBook><body><p>前</p><section><p>中</p></section><p>后</p></body></FictionBook>");
+        check(Import.Read(fb2File).Chapters.SelectMany(c=>c.Paragraphs).SequenceEqual(["前","中","后"]),
+            "FB2 保留章节前后的独立段落");
+        File.WriteAllText(fb2File,"<FictionBook><body>"+string.Concat(Enumerable.Repeat("<section>",130))+"<p>内容</p>"+
+            string.Concat(Enumerable.Repeat("</section>",130))+"</body></FictionBook>");
+        try {Import.Read(fb2File);throw new Exception("FB2 depth");}
+        catch(InvalidDataException){check(true,"FB2 拒绝过深的嵌套");}
+
         string docxFile=Path.Combine(folder,"doc.docx");
         using(var zip=ZipFile.Open(docxFile,ZipArchiveMode.Create)) {
             void Add(string k,string v) { using var w=new StreamWriter(zip.CreateEntry(k).Open()); w.Write(v); }
@@ -371,6 +379,10 @@ static class RegressionChecks
         var rtfBook=Import.Read(rtfFile);
         check(rtfBook.Chapters.Length==1 && rtfBook.Chapters[0].Title=="第一章 开始" &&
             rtfBook.Chapters[0].Paragraphs[0]=="正文内容。","RTF Unicode 转义解析与头信息过滤");
+
+        File.WriteAllText(rtfFile,new string('{',600)+"very deep"+new string('}',600));
+        try {Import.Read(rtfFile);throw new Exception("RTF depth");}
+        catch(InvalidDataException){check(true,"RTF 拒绝过深的嵌套");}
 
         check(Import.IsSupported("book.pdf") && Import.IsSupported("book.azw3") && !Import.IsSupported("photo.png"),"支持格式扩展名检查");
         check(Online.SearchError(source,"测试")==null && Online.SearchError(webViewPost,"测试")!=null,"多书源并发搜索前置语法预检");

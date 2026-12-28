@@ -209,15 +209,13 @@ partial class Reader
             ?? AVSpeechSynthesisVoice.FromLanguage("zh-CN");
         float rate=Screens.Rate;
         bool isFirst=first;
+        int originRow=queuedNextRow;
         while(queue.Count<Lookahead && queuedNextRow<Lines.Length) {
             int idx=queuedNextRow++;
-            int startAt=isFirst?Math.Clamp(firstOffset,0,Math.Max(0,Lines[idx].Length-1)):0;
+            int startAt=idx==originRow?Math.Clamp(firstOffset,0,Math.Max(0,Lines[idx].Length-1)):0;
             string prefix=isFirst && announceChapter?book.Chapters[chapter].Title+"。":"";
             string slice=Lines[idx][startAt..];
-            if(!HasSpeakable(prefix+slice)) {
-                if(isFirst && announceChapter) { /* still try next line with chapter title */ }
-                continue;
-            }
+            if(!HasSpeakable(prefix+slice)) continue;
             var u=AVSpeechUtterance.FromString(prefix+slice);
             u.Voice=voice;
             u.Rate=rate;
@@ -237,7 +235,10 @@ partial class Reader
     {
         if(sid!=speechSession || !active || !speaking || paused || !queue.TryGetValue(u.Handle,out var item)) return;
         retryCount=0;
-        startedUtterances.Add(u.Handle);
+        if(!startedUtterances.Add(u.Handle)) return;
+#if READBOX_PREVIEW
+        spokenRows?.Add((item.Chapter,item.Row));
+#endif
         current=u;
         utteranceOrigin=item.Offset-item.PrefixLength;
         offset=item.Offset;
@@ -262,7 +263,7 @@ partial class Reader
                 long retrySid=speechSession;
                 NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(250),_=>{
                     if(retrySid==speechSession && active && speaking && !paused && loading==null)
-                        Speak(item.Row,first:false,startAt:item.Offset);
+                        Speak(item.Row,first:true,announceChapter:item.PrefixLength>0,startAt:item.Offset);
                 });
             } else {
                 Stop();
@@ -282,9 +283,10 @@ partial class Reader
     }
     void OnSpeechCancelled(long sid,AVSpeechUtterance u)
     {
-        if(sid!=speechSession) return;
-        startedUtterances.Remove(u.Handle);
-        queue.Remove(u.Handle);
+        // Intentional stops have already invalidated the session. If iOS cancels
+        // a live utterance, keep the position and allow an explicit resume.
+        if(sid!=speechSession || !queue.ContainsKey(u.Handle) || !speaking || paused) return;
+        Pause();
     }
     void Stop()=>Stop(deactivateSession:true);
     void Stop(bool deactivateSession)

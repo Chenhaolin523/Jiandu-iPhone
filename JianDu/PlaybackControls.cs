@@ -142,8 +142,16 @@ partial class Reader
         var from=new Cursor(chapter,row,offset);
         bool playing=speaking;
         bool moved=false,chapterChanged=false;
+        // Do not let the old queue advance while an uncached destination loads.
+        // A failed or out-of-range seek resumes from the captured position.
+        void SuspendQueue() {
+            if(!playing || needsRestart || !speaking) return;
+            needsRestart=true;
+            ResetSynth();
+        }
         try {
             async Task<string[]> Load(int c) {
+                if(!ready.Contains(c)) SuspendQueue();
                 await LoadSection(c,task.Token);
                 return book.Chapters[c].Paragraphs;
             }
@@ -155,10 +163,7 @@ partial class Reader
             }
             await Load(to.Chapter);
             if(!active || task.IsCancellationRequested) return;
-            if(playing) {
-                needsRestart=true;
-                ResetSynth();
-            }
+            SuspendQueue();
             chapterChanged=to.Chapter!=from.Chapter;
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
@@ -172,8 +177,8 @@ partial class Reader
             else if(active) UI.Say("跳转已超时");
         } finally {
             loading=null;
-            if(moved && playing && speaking && !paused && active)
-                Speak(row,first:true,announceChapter:chapterChanged,startAt:offset);
+            if(playing && speaking && needsRestart && !paused && active)
+                Speak(row,first:true,announceChapter:moved && chapterChanged,startAt:offset);
         }
     }
 }
