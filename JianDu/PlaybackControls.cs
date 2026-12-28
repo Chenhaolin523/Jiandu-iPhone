@@ -9,9 +9,10 @@ sealed class AdjustableButton : UIButton
     public Action<bool>? Adjust;
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
-        var font=UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Subheadline);
-        if(primary && font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold)
-            font=UIFont.FromDescriptor(bold,0);
+        var font=UIFont.PreferredSubheadline ?? UI.BodyFont;
+        if(primary && font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
+            UIFont.FromDescriptor(bold,0) is {} weighted)
+            font=weighted;
         SetTitleColor(primary?UIColor.White:UIColor.Label,UIControlState.Normal);
         BackgroundColor=primary?UIColor.FromRGB(0,86,179):UIColor.SecondarySystemFill;
         Layer.CornerRadius=10;

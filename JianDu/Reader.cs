@@ -246,9 +246,10 @@ partial class Reader : UITableViewController
         header.Tag=section;
         var content=UI.Text(title);
         content.TextProperties.Color=UIColor.Label;
-        var headingFont=UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Title2);
-        if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold)
-            headingFont=UIFont.FromDescriptor(bold,0);
+        var headingFont=UIFont.PreferredTitle2 ?? UI.BodyFont;
+        if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
+            UIFont.FromDescriptor(bold,0) is {} weighted)
+            headingFont=weighted;
         content.TextProperties.Font=headingFont;
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(24,UI.Large?12:20,12,UI.Large?12:20);
         header.ContentConfiguration=content;

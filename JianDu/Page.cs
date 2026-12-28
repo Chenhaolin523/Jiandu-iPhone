@@ -76,7 +76,7 @@ static class UI
         content.SecondaryTextProperties.LineBreakMode=UILineBreakMode.WordWrap;
         content.TextToSecondaryTextVerticalPadding=Large?10:5;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
-        content.SecondaryTextProperties.Color=UIAccessibility.IsDarkerSystemColorsEnabled?UIColor.Label:UIColor.SecondaryLabel;
+        content.SecondaryTextProperties.Color=UIColor.SecondaryLabel;
         int inset=Large?10:16;
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,inset,14,inset);
         return content;
