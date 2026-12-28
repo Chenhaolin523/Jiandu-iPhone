@@ -189,6 +189,7 @@ partial class Reader
             if(!playing || paused) {
                 string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
                 string spoken=string.IsNullOrWhiteSpace(sentence)?Lines[row]:sentence;
+                if(chapterChanged) spoken=book.Chapters[chapter].Title+"。"+spoken;
                 var position=new Cursor(chapter,row,offset);
                 BeginInvokeOnMainThread(()=>{
                     if(active && (!speaking || paused) && new Cursor(chapter,row,offset)==position) UI.Say(spoken);
