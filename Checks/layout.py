@@ -11,16 +11,16 @@ app=next(Path("JianDu/bin/Release/net10.0-ios/iossimulator-arm64").glob("*.app")
 bundle=plistlib.loads((app/"Info.plist").read_bytes())["CFBundleIdentifier"]
 runtimes=json.loads(sim("list","runtimes","-j"))["runtimes"]
 ios=max((rt for rt in runtimes if rt["isAvailable"] and "iOS-" in rt["identifier"]),
-        key=lambda rt: tuple(map(int,rt["version"].split("."))))
+        key=lambda rt: (tuple(map(int,rt["version"].split("."))), len(rt.get("supportedDeviceTypes",[]))))
 types={d["name"]:d["identifier"] for d in ios.get("supportedDeviceTypes",[])}
 if not types:
     types={d["name"]:d["identifier"] for d in json.loads(sim("list","devicetypes","-j"))["devicetypes"]}
 print("runtime",ios["identifier"],list(types),flush=True)
 failed=[]
 for preferred,size,mode in [
-    (["iPhone SE (3rd generation)","iPhone 13 mini","iPhone 16e"],"accessibility-extra-extra-extra-large","compact"),
-    (["iPhone 16","iPhone 15","iPhone 17"],"large","regular"),
-    (["iPhone 17 Pro Max","iPhone 16 Pro Max","iPhone 15 Pro Max"],"accessibility-extra-large","wide")]:
+    (["iPhone SE (3rd generation)","iPhone 13 mini","iPhone 16e","iPhone 17e"],"accessibility-extra-extra-extra-large","compact"),
+    (["iPhone 16","iPhone 17","iPhone 18","iPhone 15"],"large","regular"),
+    (["iPhone 17 Pro Max","iPhone 18 Pro Max","iPhone 16 Pro Max","iPhone 15 Pro Max"],"accessibility-extra-large","wide")]:
     name=next(n for n in preferred if n in types)
     udid=sim("create","Review-"+mode,types[name],ios["identifier"])
     try:
