@@ -20,7 +20,7 @@ partial class Reader : UITableViewController
     readonly HashSet<(int Chapter,int Row)> marked=[];
     AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep;
+    NSTimer? sleep,focusCommit;
     int chapter,row;
     long started;
     bool active,paused;
@@ -168,9 +168,11 @@ partial class Reader : UITableViewController
             if(reflowing || current!=null || loading!=null || !active) return;
             var item=n.UserInfo?[UIView.FocusedElementKey];
             if(item is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} path)
-                SelectPosition(path.Section,path.Row);
+                ScheduleFocus(path.Section,path.Row);
             else if(item is UITableViewHeaderFooterView header && header.AccessibilityIdentifier=="reader.chapterTitle")
-                SelectPosition((int)header.Tag,0);
+                ScheduleFocus((int)header.Tag,0);
+            else
+                CancelPendingFocus();
         }));
         observers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=> {
             RecordTime();
@@ -184,6 +186,7 @@ partial class Reader : UITableViewController
     {
         active=false;
         State.MagicTap=null;
+        CancelPendingFocus();
         loading?.Cancel();
         lifetime.Cancel();
         Stop();
@@ -192,6 +195,19 @@ partial class Reader : UITableViewController
         foreach(var obs in observers) {NSNotificationCenter.DefaultCenter.RemoveObserver(obs);obs.Dispose();}
         observers.Clear();
         base.ViewWillDisappear(animated);
+    }
+    void CancelPendingFocus()
+    {
+        focusCommit?.Invalidate();focusCommit?.Dispose();focusCommit=null;
+    }
+    // Debounce VoiceOver paragraph focus so brushing cells on the way to the Play toolbar never skips opening lines.
+    void ScheduleFocus(int targetChapter,int targetRow)
+    {
+        CancelPendingFocus();
+        focusCommit=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(800),_=>{
+            focusCommit=null;
+            if(active && current==null && loading==null && !reflowing) SelectPosition(targetChapter,targetRow);
+        });
     }
     void RecordTime()
     {

@@ -44,7 +44,8 @@ partial class Reader
     bool Activate()
     {
         var session=AVAudioSession.SharedInstance();
-        if(!session.SetCategory(AVAudioSessionCategory.Playback.GetConstant()!,AVAudioSessionMode.SpokenAudio.GetConstant()!,0,out var error) ||
+        // Use Default mode (not SpokenAudio) so VoiceOver UI announcements do not trigger an interruption loop.
+        if(!session.SetCategory(AVAudioSessionCategory.Playback.GetConstant()!,AVAudioSessionMode.Default.GetConstant()!,0,out var error) ||
             !session.SetActive(true,out error)) {
             Stop();
             this.Notice("无法启动朗读",error?.LocalizedDescription??"请检查音频输出并重试。");
@@ -109,6 +110,7 @@ partial class Reader
     void Start(int n)
     {
         if(!active || loading!=null) return;
+        CancelPendingFocus();
         Stop();
         if(!Activate()) return;
         synth??=new AVSpeechSynthesizer {UsesApplicationAudioSession=true,Delegate=events};
@@ -117,7 +119,7 @@ partial class Reader
             deadline=Environment.TickCount64+minutes*60000L;
             sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(minutes),_=>{Stop();UI.Say("定时已结束");});
         }
-        Speak(n,first:true,startAt:offset);
+        Speak(n,first:true,announceChapter:n==0 && offset==0,startAt:offset);
     }
     void Speak(int n,bool first=false,bool announceChapter=false,int startAt=0)
     {

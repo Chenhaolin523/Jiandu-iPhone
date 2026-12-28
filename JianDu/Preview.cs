@@ -71,8 +71,19 @@ static class Preview
             report.Add("Magic Tap start/pause/resume controls OK");
             reader.VerifyInterruptions();
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
-            nav.PushViewController(Screens.Preferences(),false);
+            var prefs=Screens.Preferences();
+            nav.PushViewController(prefs,false);
             await Verify("settings");
+            var speedCell=prefs.TableView.GetCell(Foundation.NSIndexPath.FromRowSection(3,0))
+                ?? prefs.GetCell(prefs.TableView,Foundation.NSIndexPath.FromRowSection(3,0));
+            if(!speedCell.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
+                throw new Exception("Speed row is not adjustable");
+            int beforePct=Screens.SpeechPercent;
+            speedCell.AccessibilityIncrement();
+            if(Screens.SpeechPercent!=Math.Min(100,beforePct+5)) throw new Exception("Speed +5% failed");
+            speedCell.AccessibilityDecrement();
+            if(Screens.SpeechPercent!=beforePct) throw new Exception("Speed -5% failed");
+            report.Add("Preferences 5% adjustable speech speed rotor OK");
             nav.PopViewController(false);
             await Task.Delay(500);
             if(reader.TableView.VisibleCells.Length==0) throw new Exception("Return to reader failed");

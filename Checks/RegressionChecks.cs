@@ -83,10 +83,12 @@ static class RegressionChecks
         var wrapped=Import.Txt("outer","简体","【1 第1章】\n第1章 春天\n第一段\n【2 第2章】\n第二段\n第1章 春天\n【3 第3章】\n第三段");
         check(wrapped.Chapters.Length==3 && wrapped.Chapters[0].Paragraphs.Length==2 &&
             wrapped.Chapters[2].Title=="【3 第3章】","导出编号覆盖重复内层章名，保留正文");
-        check(new[]{"第 １２ 章 逗号","卷二 山川","正文 第五回","Chapter IV","序言","001. 月亮","【第四章】","尾聲"}
+        check(new[]{"第 １２ 章 逗号","卷二 山川","正文 第五回","Chapter IV","序言","001. 月亮","001 你好，世界","002 谁来了？","★第一章 启程","【第四章】","尾聲"}
             .All(Import.IsHeading) && !Import.IsHeading("一回头，他看到了小鸟") && !Import.IsHeading("3.14 米") &&
             !Import.IsHeading("10:30 出发") && !Import.IsHeading("三、五个人站在门口说着今天的事情"),
-            "中英标题、全角数字和正文误判");
+            "中英标题、符号标点、全角数字和正文误判");
+        var gapped=Import.Txt("gap","缺号","【1 第1章】\n第一段\n【2 第2章】\n第二段\n【4 第4章】\n第四段");
+        check(gapped.Chapters.Length==3 && gapped.Chapters[2].Title=="【4 第4章】","递增导出编号容忍偶发跳号");
         string[][] chapters=[["今天。明天！","第一句。第二句。"],["最后一章。"],[new string('甲',180)+"𠮷。"]];
         Task<Cursor?> JumpTo(Cursor from,Jump jump,bool forward)=>ReadingNavigation.Move(from,jump,forward,chapters.Length,
             i=>Task.FromResult(chapters[i]),[new(0,1,"上"),new(1,100,"坏"),new(2,0,"下")],2,default);
@@ -161,14 +163,55 @@ static class RegressionChecks
                     using var writer=new StreamWriter(zip.CreateEntry(key).Open());writer.Write(body);
                 }
                 Replace("OPS/n/toc",modern?
-                    "<html><nav><a href='../text/c.xhtml#one'>春</a><a href='../text/c.xhtml#two'>夏</a></nav></html>":
+                    "<html><meta charset=utf-8><nav><a href='../text/c.xhtml#one'>春</a><a href='../text/c.xhtml#two'>夏</a></nav></html>":
                     "<ncx><navPoint><navLabel><text>春</text></navLabel><content src='../text/c.xhtml#one'/></navPoint><navPoint><navLabel><text>夏</text></navLabel><content src='../text/c.xhtml#two'/></navPoint></ncx>");
                 Replace("OPS/text/c.xhtml","<body><div id='one'>甲</div><a name='two'></a><p>乙</p></body>");
             }
             var contents=Import.Read(file);
             check(contents.Chapters.Select(c=>c.Title).SequenceEqual(["春","夏"]) &&
                 contents.Chapters.SelectMany(c=>c.Paragraphs).SequenceEqual(["甲","乙"]),
-                modern?"EPUB 3 同一文件多锚点":"EPUB 2 同一文件多锚点");
+                modern?"EPUB 3 HTML5 nav 目录与同一文件多锚点":"EPUB 2 同一文件多锚点");
+        }
+        string pEpub=Path.Combine(folder,"pheadings.epub");
+        using(var zip=ZipFile.Open(pEpub,ZipArchiveMode.Create)) {
+            void Add(string key,string value) {
+                using var writer=new StreamWriter(zip.CreateEntry(key).Open());writer.Write(value);
+            }
+            Add("META-INF/container.xml","<container><rootfile full-path='content.opf'/></container>");
+            Add("content.opf","""
+                <package><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">合集</dc:title>
+                <dc:description xmlns:dc="http://purl.org/dc/elements/1.1/">一本测试简介</dc:description></metadata>
+                <manifest><item id="b" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="b"/></spine></package>
+                """);
+            Add("book.xhtml","<body><p>第一章 启程</p><p>内容甲</p><p>第二章 归来</p><p>内容乙</p></body>");
+        }
+        var pBook=Import.Read(pEpub);
+        check(pBook.Chapters.Select(c=>c.Title).SequenceEqual(["第一章 启程","第二章 归来"]) &&
+            pBook.Intro=="一本测试简介","EPUB 无锚点多章 <p> 标题拆分与简介提取");
+        var introSrc=Source.Parse("""
+            {"bookSourceName":"简介源","bookSourceUrl":"https://intro.invalid","searchUrl":"/s?q={{key}}",
+             "ruleSearch":{"bookList":"li","name":"a@text","author":".au@text","bookUrl":"a@href","intro":".desc@text"},
+             "ruleBookInfo":{"intro":"#summary@text"},
+             "ruleToc":{"chapterList":".ch a","chapterName":"text","chapterUrl":"href"},
+             "ruleContent":{"content":"#body@text"}}
+            """).Single();
+        using(var introClient=new HttpClient(new Fake((req,ct)=>{
+            string html=req.RequestUri!.AbsolutePath switch {
+                "/s"=>"<ul><li><a href='/b1'>山海录</a><span class=au>张三</span><span class=desc>搜索简介</span></li><li><a href='/b2'>星辰传</a><span class=au>李四</span></li></ul>",
+                "/b1"=>"<div id=summary>详情页完整简介</div><div class=ch><a href='/c1'>第一章</a></div>",
+                _=>"<div class=ch><a href='/c1'>第一章</a></div>"
+            };
+            return new(HttpStatusCode.OK){Content=new StringContent(html)};
+        }))) {
+            var web=new Online(introClient);
+            var hits=await web.Search(introSrc,"山海",default);
+            check(hits.Length==2 && hits[0].Intro=="搜索简介" && hits[1].Intro=="" &&
+                hits.Count(h=>h.Matches("山海",SearchScope.Title))==1 &&
+                hits.Count(h=>h.Matches("李四",SearchScope.Author))==1 &&
+                hits.Count(h=>h.Matches("山海",SearchScope.All))==2,"书源搜索简介、空简介回退与搜索范围筛选");
+            var full=await web.Details(hits[0],default);
+            check(full.Intro=="详情页完整简介" && full.Chapters.Length==1,"详情页简介提取与目录加载");
         }
         string path=Path.Combine(folder,"storage.db");
         using var library=new Library(path);

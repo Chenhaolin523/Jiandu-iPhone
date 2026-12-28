@@ -73,12 +73,7 @@ partial class Reader
         distanceButton.ShowsMenuAsPrimaryAction=true;
         RefreshDistance();
     }
-    void Haptic()
-    {
-        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
-        using var feedback=new UIImpactFeedbackGenerator(UIImpactFeedbackStyle.Light);
-        feedback.ImpactOccurred();
-    }
+    void Haptic()=>UI.Haptic();
     void SetDistance(int index)
     {
         if(index<0 || index>=Choices.Length || (int)Unit==index) return;

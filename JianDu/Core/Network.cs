@@ -91,7 +91,15 @@ public sealed class Dav(HttpClient client)
 }
 
 
-public record Result(Source Source,string Name,string Author,string Link);
+public enum SearchScope { All, Title, Author }
+public record Result(Source Source,string Name,string Author,string Link,string Intro="")
+{
+    public bool Matches(string query,SearchScope scope)=>scope switch {
+        SearchScope.Title=>string.IsNullOrWhiteSpace(query) || Name.Contains(query,StringComparison.OrdinalIgnoreCase),
+        SearchScope.Author=>string.IsNullOrWhiteSpace(query) || Author.Contains(query,StringComparison.OrdinalIgnoreCase),
+        _=>true
+    };
+}
 
 public class Online(HttpClient client, Func<string,string,string>? transform = null)
 {
@@ -199,7 +207,10 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
                 var title=e.Field(Rule("name"));
                 var href=e.Field(Rule("bookUrl"));
                 if(title.Length==0 || href.Length==0) continue;
-                matches.Add(new(src,title,e.Field(Rule("author")),Link(src,finalUrl,href)));
+                string author="",intro="";
+                try {author=e.Field(Rule("author"));} catch(InvalidDataException) {}
+                try {intro=e.Field(Rule("intro"));} catch(InvalidDataException) {}
+                matches.Add(new(src,title,author,Link(src,finalUrl,href),intro));
             }
             return matches.ToArray();
         },token);
@@ -207,20 +218,31 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
     public async Task<Book> Details(Result match,CancellationToken token)
     {
         var src=match.Source;
-        string toc=match.Link;
-        if (src.Rule("ruleBookInfo","tocUrl") is { Length: >0 } rule) {
+        string toc=match.Link,name=match.Name,author=match.Author,intro=match.Intro;
+        string tocRule=src.Rule("ruleBookInfo","tocUrl");
+        string introRule=src.Rule("ruleBookInfo","intro");
+        string authorRule=src.Rule("ruleBookInfo","author");
+        string nameRule=src.Rule("ruleBookInfo","name");
+        void ExtractInfo(RulePage.Node root) {
+            if(name.Length==0 && nameRule.Length>0) try {var n=root.Field(nameRule);if(n.Length>0) name=n;} catch(InvalidDataException) {}
+            if(author.Length==0 && authorRule.Length>0) try {var a=root.Field(authorRule);if(a.Length>0) author=a;} catch(InvalidDataException) {}
+            if(introRule.Length>0) try {var i=root.Field(introRule);if(i.Length>0) intro=i;} catch(InvalidDataException) {}
+        }
+        if (tocRule.Length>0) {
             var detail=await Page(src,match.Link,token);
             using var info = new RulePage(detail.Text,transform);
-            toc = Link(src,detail.Url,info.Root.Field(rule));
+            ExtractInfo(info.Root);
+            toc = Link(src,detail.Url,info.Root.Field(tocRule));
         }
         var chapters=new List<Chapter>();
         var seen=new HashSet<string>();
         var fetched=new HashSet<string>();
         while(fetched.Add(toc)) {
-            if(fetched.Count>12) throw new InvalidDataException("目录超过 12 页，已停止，未覆盖原目录。");
+            if(fetched.Count>120) throw new InvalidDataException("目录超过 120 页，已停止，未覆盖原目录。");
             var result=await Page(src,toc,token);
             toc=result.Url;
             using var page=new RulePage(result.Text,transform);
+            if(fetched.Count==1 && tocRule.Length==0) ExtractInfo(page.Root);
             string list=src.Rule("ruleToc","chapterList");
             foreach(var item in page.Items(list.TrimStart('-','+'))) {
                 token.ThrowIfCancellationRequested();
@@ -236,7 +258,7 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         }
         if(src.Rule("ruleToc","chapterList").StartsWith('-')) chapters.Reverse();
         if(chapters.Count==0) throw new InvalidDataException("没有匹配到目录，请检查规则。");
-        return new(Book.Key(match.Link),match.Name,match.Author,chapters.ToArray(),src.Url,match.Link);
+        return new(Book.Key(match.Link),name,author,chapters.ToArray(),src.Url,match.Link,Intro:intro);
     }
     public async Task<Chapter> Load(Source src,Chapter chapter,CancellationToken token)
     {

@@ -18,6 +18,14 @@ static class UI
     }
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
     public static void Say(string text) => UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
+    public static void Haptic()
+    {
+        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
+#pragma warning disable CA1422
+        using var feedback=new UIImpactFeedbackGenerator(UIImpactFeedbackStyle.Light);
+        feedback.ImpactOccurred();
+#pragma warning restore CA1422
+    }
     public static void Push(this UIViewController owner,UIViewController next)
     {
         if (owner.NavigationController is { } nav) nav.PushViewController(next,Animate);
@@ -83,10 +91,26 @@ static class UI
     }
 }
 
+sealed class AdjustableCell(UITableViewCellStyle style,string reuse) : UITableViewCell(style,reuse)
+{
+    public Func<bool,string?>? Adjust;
+    void Apply(bool forward)
+    {
+        if(Adjust?.Invoke(forward) is not string value) return;
+        if(ContentConfiguration is UIListContentConfiguration config) {
+            config.SecondaryText=value;
+            ContentConfiguration=config;
+        }
+        AccessibilityValue=value;
+    }
+    public override void AccessibilityIncrement()=>Apply(true);
+    public override void AccessibilityDecrement()=>Apply(false);
+}
+
 class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null,string? Symbol=null);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false);
     readonly List<Item> items=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
@@ -100,8 +124,8 @@ class Page : UITableViewController
         build=contents;
         NavigationItem.BackButtonTitle="返回";
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null)
-        => items.Add(new(name,run,detail,cover,selected,false,options,symbol));
+    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false)
+        => items.Add(new(name,run,detail,cover,selected,false,options,symbol,adjust,hint,loading));
     public void Header(string name) => items.Add(new(name,null,null,null,false,true));
     public override void ViewWillAppear(bool animated)
     {
@@ -145,7 +169,14 @@ class Page : UITableViewController
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
         var item=items[path.Row];
-        var cell=table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice");
+        var cell=item.Adjust!=null
+            ? (table.DequeueReusableCell("adjustable") as AdjustableCell ?? new AdjustableCell(UITableViewCellStyle.Default,"adjustable"))
+            : (table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice"));
+        if(cell is AdjustableCell adjustable) adjustable.Adjust=forward=>{
+            string? updated=item.Adjust?.Invoke(forward);
+            if(updated!=null && path.Row<items.Count) items[path.Row]=items[path.Row] with {Detail=updated};
+            return updated;
+        };
         var content=UI.Text(item.Name,item.Detail);
         if (item.Heading) {
             content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
@@ -164,14 +195,26 @@ class Page : UITableViewController
         }
         cell.ContentConfiguration=content;
         cell.BackgroundConfiguration=item.Heading?UIBackgroundConfiguration.ClearConfiguration:null;
-        cell.Accessory=item.Selected? UITableViewCellAccessory.Checkmark : UITableViewCellAccessory.None;
+        if(item.Loading) {
+            var spinner=new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium) {IsAccessibilityElement=false};
+            spinner.StartAnimating();
+            cell.AccessoryView=spinner;
+            cell.Accessory=UITableViewCellAccessory.None;
+        } else {
+            cell.AccessoryView=null;
+            cell.Accessory=item.Selected? UITableViewCellAccessory.Checkmark : UITableViewCellAccessory.None;
+        }
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityIdentifier=$"menu.{Title}.{path.Row}";
         cell.AccessibilityLabel=item.Name;
         cell.AccessibilityValue=item.Detail;
-        cell.AccessibilityTraits=(item.Heading ? UIAccessibilityTrait.Header : item.Run == null ?
-            UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button) | (item.Selected?UIAccessibilityTrait.Selected:0);
+        cell.AccessibilityHint=item.Hint;
+        var traits=item.Heading ? UIAccessibilityTrait.Header : item.Run == null ?
+            UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button;
+        if(item.Selected) traits|=UIAccessibilityTrait.Selected;
+        if(item.Adjust!=null) traits|=UIAccessibilityTrait.Adjustable;
+        cell.AccessibilityTraits=traits;
         cell.AccessibilityCustomActions=item.Options?.Select(action=>new UIAccessibilityCustomAction(action.Label,
             (UIAccessibilityCustomActionHandler)(_=>{Execute(action);return true;}))).ToArray();
         return cell;
