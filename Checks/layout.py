@@ -1,5 +1,5 @@
 """Exercise the app with the built-in fixture in disposable iOS simulators."""
-import argparse, json, sqlite3, subprocess, time, plistlib
+import argparse, json, os, sqlite3, subprocess, time, plistlib
 from pathlib import Path
 
 def sim(*args, timeout=180):
@@ -17,7 +17,9 @@ out.mkdir(exist_ok=True)
 app=next(Path("JianDu/bin/Release/net10.0-ios/iossimulator-arm64").glob("*.app"))
 bundle=plistlib.loads((app/"Info.plist").read_bytes())["CFBundleIdentifier"]
 runtimes=json.loads(sim("list","runtimes","-j"))["runtimes"]
-ios=max((rt for rt in runtimes if rt["isAvailable"] and "iOS-" in rt["identifier"]),
+major=os.environ.get("XCODE_VERSION","").split(".")[0]
+ios=max((rt for rt in runtimes if rt["isAvailable"] and "iOS-" in rt["identifier"]
+         and (not major or rt["version"].split(".")[0]==major)),
         key=lambda rt: (tuple(map(int,rt["version"].split("."))), len(rt.get("supportedDeviceTypes",[]))))
 types={d["name"]:d["identifier"] for d in ios.get("supportedDeviceTypes",[])}
 if not types:
