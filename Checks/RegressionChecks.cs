@@ -386,5 +386,34 @@ static class RegressionChecks
 
         check(Import.IsSupported("book.pdf") && Import.IsSupported("book.azw3") && !Import.IsSupported("photo.png"),"支持格式扩展名检查");
         check(Online.SearchError(source,"测试")==null && Online.SearchError(webViewPost,"测试")!=null,"多书源并发搜索前置语法预检");
+        check(ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",0)=="第一句。" &&
+            ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",6)=="“第二句！”" &&
+            ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",12)=="第三句。","按偏移提取当前完整句子用于暂停朗读反馈");
+        var okSource=Source.Parse("""
+            {"bookSourceName":"正常源","bookSourceUrl":"https://ok.invalid","searchUrl":"/s?q={{key}}",
+             "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},
+             "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}}
+            """).Single();
+        var deadSource=Source.Parse("""
+            {"bookSourceName":"失效源","bookSourceUrl":"https://dead.invalid","searchUrl":"/s?q={{key}}",
+             "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},
+             "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}}
+            """).Single();
+        var httpSource=Source.Parse("""
+            {"bookSourceName":"明文源","bookSourceUrl":"http://plain.invalid","searchUrl":"/s?q={{key}}",
+             "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}}
+            """).Single();
+        var pausedSource=okSource.Toggle();
+        using(var checkClient=new HttpClient(new Fake((req,ct)=>req.RequestUri!.Host=="ok.invalid"
+            ? new(HttpStatusCode.OK){Content=new StringContent("<html>首页</html>")}
+            : new(HttpStatusCode.NotFound)))) {
+            var checkedAll=await new Online(checkClient).CheckAll([okSource,deadSource,httpSource,pausedSource],default);
+            check(checkedAll.Length==4 &&
+                checkedAll[0].Valid && !checkedAll[0].SkippedDisabled &&
+                !checkedAll[1].Valid && !checkedAll[1].SkippedDisabled && checkedAll[1].Reason=="HTTP 404" &&
+                !checkedAll[2].Valid && !checkedAll[2].SkippedDisabled &&
+                !checkedAll[3].Valid && checkedAll[3].SkippedDisabled,
+                "批量检查所有书源可用性并区分有效、无效与已停用源");
+        }
     }
 }

@@ -336,6 +336,55 @@ static class Screens
                 foreach(var s in package.Items) q.Add(s.Name,null,(existing.Contains(s.Url)?"已有，":"新增，")+s.Report);
             }));
     }
+    static void CheckAllSources(Page p)
+    {
+        var all=Db.Sources();
+        if(all.Count==0) { p.Notice("暂无书源","请先导入或新建书源。"); return; }
+        long lastPrompt=0;
+        p.Work($"正在检查 {all.Count} 个书源",async ct=>{
+            var results=await Web.CheckAll(all,ct,(done,total)=>{
+                long now=Environment.TickCount64;
+                if(done==total || now-Volatile.Read(ref lastPrompt)>=300) {
+                    Volatile.Write(ref lastPrompt,now);
+                    p.BeginInvokeOnMainThread(()=>p.UpdateStatus($"正在检查书源（{done}/{total}）"));
+                }
+            });
+            ct.ThrowIfCancellationRequested();
+            var valid=results.Where(x=>x.Valid).ToArray();
+            var invalid=results.Where(x=>!x.Valid && !x.SkippedDisabled).ToArray();
+            var skipped=results.Where(x=>x.SkippedDisabled).ToArray();
+            string summary=$"共检查 {all.Count} 个书源：可用 {valid.Length} 个，无效 {invalid.Length} 个"+
+                (skipped.Length>0?$"，已停用跳过 {skipped.Length} 个":"")+"。";
+            if(invalid.Length>0) {
+                var preview=string.Join("\n",invalid.Take(4).Select(x=>$"• {x.Source.Name}：{x.Reason}"));
+                if(invalid.Length>4) preview+=$"\n…等共 {invalid.Length} 个无效书源";
+                summary+="\n\n"+preview;
+            }
+            void DeleteInvalid() {
+                foreach(var bad in invalid) Db.RemoveSource(bad.Source.Url);
+                UI.Haptic();
+                p.Refresh();
+                UI.Say($"已删除 {invalid.Length} 个无效书源");
+            }
+            p.BeginInvokeOnMainThread(()=>{
+                if(!p.IsViewLoaded || p.View?.Window==null || p.PresentedViewController!=null) return;
+                var alert=UIAlertController.Create("书源可用性检查结果",summary,UIAlertControllerStyle.Alert);
+                if(invalid.Length>0) {
+                    alert.AddAction(UIAlertAction.Create($"删除所有无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,_=>DeleteInvalid()));
+                    alert.AddAction(UIAlertAction.Create("查看无效书源列表",UIAlertActionStyle.Default,_=>p.Push(new Page("无效书源",q=>{
+                        q.Add($"删除全部 {invalid.Length} 个无效源",()=>q.Ask("删除所有无效源？",$"将删除 {invalid.Length} 个无效书源，尚未缓存的章节将无法加载。","删除",()=>{
+                            DeleteInvalid();
+                            q.Back();
+                        },true),symbol:"trash");
+                        q.Header($"无效书源（{invalid.Length} 个）");
+                        foreach(var bad in invalid) q.Add(bad.Source.Name,null,bad.Reason);
+                    }))));
+                }
+                alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Cancel,null));
+                p.PresentViewController(alert,UI.Animate,null);
+            });
+        },timeoutSeconds:180);
+    }
     public static Page Sources()=>new("书源管理",p=>{
         p.Add("从链接导入书源",()=>Link(p),"HTTPS 书源 JSON 直链",symbol:"link");
         p.Add("导入书源",()=>p.Pick(false,async (file,ct)=>{
@@ -343,6 +392,7 @@ static class Screens
         },sources:true),"支持阅读 JSON 或备份 ZIP。请只导入可信且获授权的书源。",symbol:"doc.badge.plus");
         p.Add("新建书源",()=>p.Push(new Editor(null)),symbol:"plus.circle");
         var all=Db.Sources();
+        if(all.Count>0) p.Add("检查所有书源可用性",()=>CheckAllSources(p),$"共 {all.Count} 个书源，检测规则与联网状态",symbol:"checkmark.shield");
         if(all.Count>0) p.Add("导出全部书源",()=>p.Ask("导出未加密的 JSON？",
             "原始字段可能包含登录信息、请求头和脚本。请保存在私人目录。","导出",()=>p.Work("正在导出",async ct=>{
                 var file=Path.Combine(Path.GetTempPath(),$"bookSource-{Guid.NewGuid():N}.json");
@@ -585,7 +635,7 @@ static class Screens
                     int matched;
                     lock(syncLock) matched=liveBooks.Count(b=>b.Matches(q,activeScope));
                     UI.Say($"搜索完成，找到 {matched} 条结果");
-                    if(UIAccessibility.IsVoiceOverRunning && results.HasRows) UI.Focus(results.TableView,0);
+                    if(UIAccessibility.IsVoiceOverRunning && results.HasRows) results.FocusFirst();
                 });
             } catch(OperationCanceledException) {
                 searching=false;

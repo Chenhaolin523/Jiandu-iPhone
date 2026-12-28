@@ -208,12 +208,12 @@ partial class Reader
         var voice=(!string.IsNullOrEmpty(voiceId)?AVSpeechSynthesisVoice.FromIdentifier(voiceId):null)
             ?? AVSpeechSynthesisVoice.FromLanguage("zh-CN");
         float rate=Screens.Rate;
-        bool isFirst=first;
+        bool isFirst=first,needChapter=announceChapter;
         int originRow=queuedNextRow;
         while(queue.Count<Lookahead && queuedNextRow<Lines.Length) {
             int idx=queuedNextRow++;
             int startAt=idx==originRow?Math.Clamp(firstOffset,0,Math.Max(0,Lines[idx].Length-1)):0;
-            string prefix=isFirst && announceChapter?book.Chapters[chapter].Title+"。":"";
+            string prefix=needChapter?book.Chapters[chapter].Title+"。":"";
             string slice=Lines[idx][startAt..];
             if(!HasSpeakable(prefix+slice)) continue;
             var u=AVSpeechUtterance.FromString(prefix+slice);
@@ -229,6 +229,7 @@ partial class Reader
             }
             s.SpeakUtterance(u);
             isFirst=false;
+            needChapter=false;
         }
     }
     void OnSpeechStarted(long sid,AVSpeechUtterance u)
@@ -296,6 +297,7 @@ partial class Reader
         speaking=false;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
         ResetSynth();
         SetPlayTitle("播放");
+        ClearPlayValue();
         if(!deactivateSession || !ownsSession) return;
         ownsSession=false;
         foreach(var (command,token) in controls) {

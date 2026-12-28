@@ -11,7 +11,8 @@ static class UI
         table.RowHeight=UITableView.AutomaticDimension;
         table.EstimatedRowHeight=Large?132:72;
         table.SectionHeaderHeight=UITableView.AutomaticDimension;
-        table.EstimatedSectionHeaderHeight=48;
+        table.EstimatedSectionHeaderHeight=44;
+        table.SectionHeaderTopPadding=8;
         table.InsetsContentViewsToSafeArea=true;
         table.CellLayoutMarginsFollowReadableWidth=true;
         table.ContentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentBehavior.Always;
@@ -62,9 +63,10 @@ static class UI
         }));
         owner.PresentViewController(alert,Animate,null);
     }
-    public static void Focus(UITableView table,int index)
+    public static void Focus(UITableView table,int index,int section=0)
     {
-        var path = NSIndexPath.FromRowSection(index,0);
+        if(section<0 || section>=table.NumberOfSections() || index<0 || index>=table.NumberOfRowsInSection(section)) return;
+        var path = NSIndexPath.FromRowSection(index,section);
         table.ScrollToRow(path,UITableViewScrollPosition.Top,false);
         table.LayoutIfNeeded();
         if (UIAccessibility.IsVoiceOverRunning && table.CellAt(path) is { } cell)
@@ -110,14 +112,19 @@ sealed class AdjustableCell(UITableViewCellStyle style,string reuse) : UITableVi
 class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false);
-    readonly List<Item> items=[];
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false);
+    sealed class Section(string? title)
+    {
+        public string? Title {get;}=title;
+        public List<Item> Items {get;}=[];
+    }
+    readonly List<Section> sections=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
     NSObject? fontObserver;
-    (string Name,string? Detail,int Index)? returnTarget;
+    (string Name,string? Detail,int Section,int Row)? returnTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
-    public bool HasRows => items.Count>0;
+    public bool HasRows => sections.Any(s=>s.Items.Count>0);
     public Page(string title,Action<Page> contents) : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
@@ -125,8 +132,18 @@ class Page : UITableViewController
         NavigationItem.BackButtonTitle="返回";
     }
     public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false)
-        => items.Add(new(name,run,detail,cover,selected,false,options,symbol,adjust,hint,loading));
-    public void Header(string name) => items.Add(new(name,null,null,null,false,true));
+    {
+        if(sections.Count==0) sections.Add(new Section(null));
+        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading));
+    }
+    public void Header(string name) => sections.Add(new Section(name));
+    public void UpdateStatus(string status) { if(busy!=null) NavigationItem.Prompt=status; }
+    public void FocusFirst()
+    {
+        for(int s=0;s<sections.Count;s++) {
+            if(sections[s].Items.Count>0) { UI.Focus(TableView,0,s); return; }
+        }
+    }
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
@@ -134,20 +151,29 @@ class Page : UITableViewController
         UI.Layout(TableView);
         fontObserver?.Dispose();
         fontObserver=UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>{
-            var first=TableView.IndexPathsForVisibleRows?.FirstOrDefault()?.Row;
+            var first=TableView.IndexPathsForVisibleRows?.FirstOrDefault();
             UI.Layout(TableView);
             TableView.ReloadData();
-            if(first is int i && i<items.Count) TableView.ScrollToRow(NSIndexPath.FromRowSection(i,0),UITableViewScrollPosition.Top,false);
+            if(first!=null && first.Section<sections.Count && first.Row<sections[first.Section].Items.Count)
+                TableView.ScrollToRow(first,UITableViewScrollPosition.Top,false);
         });
         Refresh();
     }
     public override void ViewDidAppear(bool animated)
     {
         base.ViewDidAppear(animated);
-        if (returnTarget is { } previous && UIAccessibility.IsVoiceOverRunning && items.Count!=0) {
-            int index=items.FindIndex(i=>i.Name==previous.Name && i.Detail==previous.Detail);
-            if (index<0) index=items.FindIndex(i=>i.Name==previous.Name);
-            UI.Focus(TableView,index<0 ? Math.Min(previous.Index,items.Count-1) : index);
+        if (returnTarget is { } previous && UIAccessibility.IsVoiceOverRunning && HasRows) {
+            (int s,int r)? match=null;
+            for(int s=0;s<sections.Count && match==null;s++)
+                for(int r=0;r<sections[s].Items.Count;r++)
+                    if(sections[s].Items[r].Name==previous.Name && sections[s].Items[r].Detail==previous.Detail) { match=(s,r); break; }
+            for(int s=0;s<sections.Count && match==null;s++)
+                for(int r=0;r<sections[s].Items.Count;r++)
+                    if(sections[s].Items[r].Name==previous.Name) { match=(s,r); break; }
+            if(match is {} found) UI.Focus(TableView,found.r,found.s);
+            else if(previous.Section<sections.Count && sections[previous.Section].Items.Count>0)
+                UI.Focus(TableView,Math.Min(previous.Row,sections[previous.Section].Items.Count-1),previous.Section);
+            else FocusFirst();
         }
         returnTarget=null;
     }
@@ -159,30 +185,49 @@ class Page : UITableViewController
     }
     public void Refresh()
     {
-        items.Clear();
+        sections.Clear();
         try { build(this); } catch (Exception ex) { Add("无法载入",null,ex.Message); }
-        if (items.Count==0) Add("暂无内容");
+        if (sections.Count==0) Add("暂无内容");
         TableView.ReloadData();
     }
     public void Back() => NavigationController?.PopViewController(UI.Animate);
-    public override nint RowsInSection(UITableView table,nint section) => items.Count;
+    public override nint NumberOfSections(UITableView table) => sections.Count;
+    public override nint RowsInSection(UITableView table,nint section) => sections[(int)section].Items.Count;
+    public override string? TitleForHeader(UITableView table,nint section) => sections[(int)section].Title;
+    public override nfloat GetHeightForHeader(UITableView table,nint section) =>
+        string.IsNullOrEmpty(sections[(int)section].Title) ? 0.01f : UITableView.AutomaticDimension;
+    public override nfloat EstimatedHeightForHeader(UITableView table,nint section) =>
+        string.IsNullOrEmpty(sections[(int)section].Title) ? 0.01f : 44;
+    public override UIView? GetViewForHeader(UITableView table,nint section)
+    {
+        var title=sections[(int)section].Title;
+        if(string.IsNullOrEmpty(title)) return null;
+        var header=table.DequeueReusableHeaderFooterView("header") ?? new UITableViewHeaderFooterView(new NSString("header"));
+        var content=UI.Text(title);
+        content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        content.TextProperties.Color=UIColor.Label;
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(16,UI.Large?10:16,8,UI.Large?10:16);
+        header.ContentConfiguration=content;
+        header.IsAccessibilityElement=true;
+        header.AccessibilityLabel=title;
+        header.AccessibilityTraits=UIAccessibilityTrait.Header;
+        header.AccessibilityIdentifier=$"menu.{Title}.header.{section}";
+        return header;
+    }
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
-        var item=items[path.Row];
+        var list=sections[path.Section].Items;
+        var item=list[path.Row];
         var cell=item.Adjust!=null
             ? (table.DequeueReusableCell("adjustable") as AdjustableCell ?? new AdjustableCell(UITableViewCellStyle.Default,"adjustable"))
             : (table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice"));
         if(cell is AdjustableCell adjustable) adjustable.Adjust=forward=>{
             string? updated=item.Adjust?.Invoke(forward);
-            if(updated!=null && path.Row<items.Count) items[path.Row]=items[path.Row] with {Detail=updated};
+            if(updated!=null && path.Section<sections.Count && path.Row<sections[path.Section].Items.Count)
+                sections[path.Section].Items[path.Row]=sections[path.Section].Items[path.Row] with {Detail=updated};
             return updated;
         };
         var content=UI.Text(item.Name,item.Detail);
-        if (item.Heading) {
-            content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
-            content.TextProperties.Color=UIColor.Label;
-            content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(16,UI.Large?10:16,10,UI.Large?10:16);
-        }
         if (item.Cover is {Length:>0} cover && !UI.Large && table.Bounds.Width>=360) {
             using var data = NSData.FromArray(cover);
             content.Image=UIImage.LoadFromData(data);
@@ -194,7 +239,7 @@ class Page : UITableViewController
             content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(24,24);
         }
         cell.ContentConfiguration=content;
-        cell.BackgroundConfiguration=item.Heading?UIBackgroundConfiguration.ClearConfiguration:null;
+        cell.BackgroundConfiguration=null;
         if(item.Loading) {
             var spinner=new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium) {IsAccessibilityElement=false};
             spinner.StartAnimating();
@@ -206,12 +251,11 @@ class Page : UITableViewController
         }
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;
-        cell.AccessibilityIdentifier=$"menu.{Title}.{path.Row}";
+        cell.AccessibilityIdentifier=$"menu.{Title}.{path.Section}.{path.Row}";
         cell.AccessibilityLabel=item.Name;
         cell.AccessibilityValue=item.Detail;
         cell.AccessibilityHint=item.Hint;
-        var traits=item.Heading ? UIAccessibilityTrait.Header : item.Run == null ?
-            UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button;
+        var traits=item.Run == null ? UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button;
         if(item.Selected) traits|=UIAccessibilityTrait.Selected;
         if(item.Adjust!=null) traits|=UIAccessibilityTrait.Adjustable;
         cell.AccessibilityTraits=traits;
@@ -235,7 +279,8 @@ class Page : UITableViewController
     }
     public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CoreGraphics.CGPoint point)
     {
-        if(path.Row>=items.Count || items[path.Row].Options is not {} actions) return null;
+        if(path.Section>=sections.Count || path.Row>=sections[path.Section].Items.Count ||
+            sections[path.Section].Items[path.Row].Options is not {} actions) return null;
         return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create(actions.Select(option=>{
             var action=UIAction.Create(option.Label,null,null,_=>BeginInvokeOnMainThread(()=>Execute(option)));
             if(option.Destructive) action.Attributes=UIMenuElementAttributes.Destructive;
@@ -245,14 +290,16 @@ class Page : UITableViewController
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,false);
-        if (path.Row>=items.Count || items[path.Row].Run==null) return;
-        returnTarget=(items[path.Row].Name,items[path.Row].Detail,path.Row);
-        try { items[path.Row].Run?.Invoke(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
+        if (path.Section>=sections.Count || path.Row>=sections[path.Section].Items.Count) return;
+        var item=sections[path.Section].Items[path.Row];
+        if (item.Run==null) return;
+        returnTarget=(item.Name,item.Detail,path.Section,path.Row);
+        try { item.Run?.Invoke(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
-    public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false)
+    public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false,int timeoutSeconds=90)
     {
         if (busy!=null) { UI.Say("已有任务正在处理"); return; }
-        using var task = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        using var task = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         busy=task;
         selectingResult=streamingSearch;
         var old=NavigationItem.RightBarButtonItem;

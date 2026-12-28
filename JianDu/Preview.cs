@@ -41,7 +41,8 @@ static class Preview
             if(sample.Chapters[0].Paragraphs.Length==0) throw new Exception("No cached chapter");
             var rootPage=(Page)nav.TopViewController!;
             var list=rootPage.TableView;
-            var bookPath=Foundation.NSIndexPath.FromRowSection((int)list.NumberOfRowsInSection(0)-1,0);
+            int lastSection=(int)list.NumberOfSections()-1;
+            var bookPath=Foundation.NSIndexPath.FromRowSection((int)list.NumberOfRowsInSection(lastSection)-1,lastSection);
             var entry=rootPage.GetCell(list,bookPath);
             if(entry.AccessibilityCustomActions?.Any(a=>a.Name=="从书架移除")!=true ||
                 rootPage.GetContextMenuConfiguration(list,bookPath,CoreGraphics.CGPoint.Empty)==null)
@@ -92,32 +93,45 @@ static class Preview
             await Task.Delay(500);
             if(reader.TableView.VisibleCells.Length==0) throw new Exception("Return to reader failed");
             nav.PopToRootViewController(false);
-            var discoverNav=(UINavigationController)tabs.ViewControllers![1];
-            var discoverPage=(Page)discoverNav.ViewControllers![0];
-            discoverPage.Refresh();
-            for(int i=0;i<discoverPage.RowsInSection(discoverPage.TableView,0);i++) {
-                var c=discoverPage.GetCell(discoverPage.TableView,Foundation.NSIndexPath.FromRowSection(i,0));
-                if(c.AccessibilityLabel is "管理书源" or "从链接导入书源")
-                    throw new Exception("Discover should not expose "+c.AccessibilityLabel);
-            }
             var demoSource=Source.Parse("""
                 {"bookSourceName":"示例书源","bookSourceUrl":"https://demo.invalid","searchUrl":"/s?q={{key}}",
                  "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},
                  "ruleToc":{"chapterList":"a"},"ruleContent":{"content":"article"}}
                 """).Single();
             State.Db.SaveSources([demoSource]);
+            var discoverNav=(UINavigationController)tabs.ViewControllers![1];
+            var discoverPage=(Page)discoverNav.ViewControllers![0];
+            discoverPage.Refresh();
+            bool foundSourceHeading=false;
+            for(int s=0;s<discoverPage.NumberOfSections(discoverPage.TableView);s++) {
+                if(discoverPage.TitleForHeader(discoverPage.TableView,s)=="示例书源" &&
+                    discoverPage.GetViewForHeader(discoverPage.TableView,s) is {} hdr &&
+                    hdr.IsAccessibilityElement && hdr.AccessibilityLabel=="示例书源" &&
+                    hdr.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Header))
+                    foundSourceHeading=true;
+                for(int i=0;i<discoverPage.RowsInSection(discoverPage.TableView,s);i++) {
+                    var c=discoverPage.GetCell(discoverPage.TableView,Foundation.NSIndexPath.FromRowSection(i,s));
+                    if(c.AccessibilityLabel is "管理书源" or "从链接导入书源")
+                        throw new Exception("Discover should not expose "+c.AccessibilityLabel);
+                }
+            }
+            if(!foundSourceHeading) throw new Exception("Missing native section header for Discover book source");
             var sourcesPage=Screens.Sources();
             nav.PushViewController(sourcesPage,false);
             await Verify("sources");
-            bool foundDeleteRotor=false;
-            for(int i=0;i<sourcesPage.RowsInSection(sourcesPage.TableView,0);i++) {
-                var cell=sourcesPage.GetCell(sourcesPage.TableView,Foundation.NSIndexPath.FromRowSection(i,0));
-                if(cell.AccessibilityLabel=="示例书源" && cell.AccessibilityCustomActions?.Any(a=>a.Name=="删除书源")==true)
-                    foundDeleteRotor=true;
+            bool foundDeleteRotor=false,foundCheckAll=false;
+            for(int s=0;s<sourcesPage.NumberOfSections(sourcesPage.TableView);s++) {
+                for(int i=0;i<sourcesPage.RowsInSection(sourcesPage.TableView,s);i++) {
+                    var cell=sourcesPage.GetCell(sourcesPage.TableView,Foundation.NSIndexPath.FromRowSection(i,s));
+                    if(cell.AccessibilityLabel=="检查所有书源可用性") foundCheckAll=true;
+                    if(cell.AccessibilityLabel=="示例书源" && cell.AccessibilityCustomActions?.Any(a=>a.Name=="删除书源")==true)
+                        foundDeleteRotor=true;
+                }
             }
             State.Db.RemoveSource(demoSource.Url);
             if(!foundDeleteRotor) throw new Exception("Missing VoiceOver delete rotor on source row");
-            report.Add("Discover cleanup and Sources VoiceOver delete rotor OK");
+            if(!foundCheckAll) throw new Exception("Missing bulk source check action");
+            report.Add("Discover native section headings, cleanup, Sources delete rotor and availability check OK");
             nav.PopToRootViewController(false);
             var stressFull=sample with {Id="preview-paging",Chapters=Enumerable.Range(0,1922)
                 .Select(i=>new Chapter($"第 {i+1} 章",Enumerable.Repeat(sample.Chapters[0].Paragraphs[0],16).ToArray())).ToArray()};
@@ -175,13 +189,19 @@ partial class Reader
         if(!playButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable) ||
            !distanceButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
             throw new Exception("Missing adjustable controls");
+        if(!string.IsNullOrEmpty(playButton.AccessibilityValue))
+            throw new Exception("Play button should not announce jump distance: "+playButton.AccessibilityValue);
         SetDistance((int)Jump.Sentence);
         distanceButton.AccessibilityIncrement();
-        if(Unit!=Jump.Paragraph) throw new Exception("Distance adjustment failed");
+        if(Unit!=Jump.Paragraph || distanceButton.AccessibilityValue!="按段落") throw new Exception("Distance adjustment failed");
+        if(!string.IsNullOrEmpty(playButton.AccessibilityValue))
+            throw new Exception("RefreshDistance leaked value onto play button");
         playButton.AccessibilityIncrement();
-        if(row!=1) throw new Exception("Forward failed");
+        string? afterInc=playButton.AccessibilityValue;
+        if(row!=1 || afterInc!="\u200B") throw new Exception("Forward failed");
         playButton.AccessibilityDecrement();
-        if(row!=0) throw new Exception("Reverse failed");
+        if(row!=0 || playButton.AccessibilityValue==afterInc || playButton.AccessibilityValue!="\u200B\u200B")
+            throw new Exception("Reverse failed or value did not toggle");
         SetDistance(0);
     }
     internal async Task VerifyPaging()

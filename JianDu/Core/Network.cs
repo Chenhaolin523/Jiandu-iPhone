@@ -100,6 +100,7 @@ public sealed class Dav(HttpClient client)
 
 
 public enum SearchScope { All, Title, Author }
+public record SourceCheck(Source Source,bool Valid,bool SkippedDisabled,string Reason);
 public record Result(Source Source,string Name,string Author,string Link,string Intro="")
 {
     public bool Matches(string query,SearchScope scope)=>scope switch {
@@ -149,7 +150,51 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
     }
     public async Task Test(Source src,CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace((await Page(src,src.Url,token)).Text)) throw new InvalidDataException("书源首页为空。");
+        if (string.IsNullOrWhiteSpace((await Page(src,src.Url,token).ConfigureAwait(false)).Text)) throw new InvalidDataException("书源首页为空。");
+    }
+    public async Task<SourceCheck[]> CheckAll(IReadOnlyList<Source> sources,CancellationToken token,Action<int,int>? onProgress=null)
+    {
+        var results=new SourceCheck[sources.Count];
+        var pending=new List<(int Index,Source Src)>();
+        int done=0;
+        for(int i=0;i<sources.Count;i++) {
+            var s=sources[i];
+            if(!s.Enabled) {
+                results[i]=new(s,false,true,"已停用");
+                onProgress?.Invoke(Interlocked.Increment(ref done),sources.Count);
+            } else if(!s.Runnable) {
+                results[i]=new(s,false,false,s.Block??"规则无效");
+                onProgress?.Invoke(Interlocked.Increment(ref done),sources.Count);
+            } else if(s.Rule("searchUrl")!="" && SearchError(s,"测试") is string searchErr && !s.Categories().Any()) {
+                results[i]=new(s,false,false,searchErr);
+                onProgress?.Invoke(Interlocked.Increment(ref done),sources.Count);
+            } else {
+                pending.Add((i,s));
+            }
+        }
+        if(pending.Count>0) {
+            using var gate=new SemaphoreSlim(16);
+            await Task.WhenAll(pending.Select(async item=>{
+                await gate.WaitAsync(token).ConfigureAwait(false);
+                try {
+                    using var perSource=CancellationTokenSource.CreateLinkedTokenSource(token);
+                    perSource.CancelAfter(TimeSpan.FromSeconds(8));
+                    await Test(item.Src,perSource.Token).ConfigureAwait(false);
+                    results[item.Index]=new(item.Src,true,false,"可用");
+                } catch(OperationCanceledException) when(!token.IsCancellationRequested) {
+                    results[item.Index]=new(item.Src,false,false,"连接超时");
+                } catch(HttpRequestException ex) {
+                    string reason=ex.StatusCode is {} code?$"HTTP {(int)code}":"网络连接失败";
+                    results[item.Index]=new(item.Src,false,false,reason);
+                } catch(Exception ex) when(ex is not OperationCanceledException) {
+                    results[item.Index]=new(item.Src,false,false,ex.Message);
+                } finally {
+                    gate.Release();
+                    onProgress?.Invoke(Interlocked.Increment(ref done),sources.Count);
+                }
+            })).ConfigureAwait(false);
+        }
+        return results;
     }
     // Only declarative GET / form POST options. Never relay source cookies, scripts or arbitrary headers.
     static (string Url,string? Form) SearchRequest(string raw,string query)

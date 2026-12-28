@@ -32,6 +32,17 @@ public static class ReadingNavigation
             if(i+1<text.Length) yield return i+1;
         }
     }
+    public static string SentenceAt(string text,int offset)
+    {
+        if(string.IsNullOrWhiteSpace(text)) return "";
+        int pos=Math.Clamp(offset,0,text.Length-1);
+        int start=0,end=text.Length;
+        foreach(int at in Sentences(text)) {
+            if(at<=pos) start=at;
+            else { end=at; break; }
+        }
+        return text[start..end].Trim();
+    }
     public static async Task<Cursor?> Move(Cursor from,Jump unit,bool forward,int count,
         Func<int,Task<string[]>> load,IEnumerable<Mark> marks,double unitsPerSecond,CancellationToken ct)
     {

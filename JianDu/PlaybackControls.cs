@@ -64,9 +64,17 @@ partial class Reader
         playButton.AccessibilityLabel=title;
         playButton.LargeContentTitle=title;
     }
+    void ClearPlayValue()=>playButton.AccessibilityValue=null;
+    // Toggle an unspoken zero-width value synchronously during adjustable swipes so VoiceOver
+    // registers a change (suppressing the boundary "bonk" sound) without announcing anything.
+    void AcknowledgePlayAdjust()
+    {
+        playButton.AccessibilityValue=playButton.AccessibilityValue=="\u200B"?"\u200B\u200B":"\u200B";
+    }
     void SetupButtons()
     {
         SetPlayTitle("播放");
+        ClearPlayValue();
         playButton.Adjust=Seek;
         playButton.MagicTap=PerformMagicTap;
         playButton.TouchUpInside+=(_,_)=>Toggle();
@@ -94,7 +102,7 @@ partial class Reader
         distanceButton.SetTitle(Short[index],UIControlState.Normal);
         distanceButton.LargeContentTitle="快进/快退距离，"+label;
         distanceButton.AccessibilityLabel="快进/快退距离";
-        playButton.AccessibilityValue=distanceButton.AccessibilityValue=label;
+        distanceButton.AccessibilityValue=label;
         var choices=Choices.Select((name,i)=>{
             var choice=UIAction.Create(name,null,null,_=>SetDistance(i));
             choice.State=index==i?UIMenuElementState.On:UIMenuElementState.Off;
@@ -136,6 +144,7 @@ partial class Reader
     async void Seek(bool forward)
     {
         if(!active || loading!=null || interrupted) return;
+        AcknowledgePlayAdjust();
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         var unit=Unit;
@@ -158,7 +167,10 @@ partial class Reader
             var target=await ReadingNavigation.Move(from,unit,forward,book.Chapters.Length,Load,
                 unit==Jump.Bookmark?Db.Marks(book.Id):[],measuredRate>0?measuredRate:5.5*Screens.Rate/.5,task.Token);
             if(target is not {} to) {
-                UI.Say(unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首");
+                if(!playing || paused) {
+                    string edge=unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首";
+                    BeginInvokeOnMainThread(()=>UI.Say(edge));
+                }
                 return;
             }
             await Load(to.Chapter);
@@ -171,14 +183,19 @@ partial class Reader
             // Keep VoiceOver on the adjustable control for successive jumps.
             Reveal(false);
             Haptic();
-            if(!playing || paused) UI.Say($"{book.Chapters[chapter].Title}，第 {row+1} 段，第 {offset+1} 字");
+            if(!playing || paused) {
+                string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
+                string spoken=string.IsNullOrWhiteSpace(sentence)?Lines[row]:sentence;
+                if(chapterChanged) spoken=book.Chapters[chapter].Title+"。"+spoken;
+                BeginInvokeOnMainThread(()=>UI.Say(spoken));
+            }
         } catch(Exception ex) {
             if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);
-            else if(active) UI.Say("跳转已超时");
+            else if(active) BeginInvokeOnMainThread(()=>UI.Say("跳转已超时"));
         } finally {
             loading=null;
             if(playing && speaking && needsRestart && !paused && active)
-                Speak(row,first:true,announceChapter:moved && chapterChanged,startAt:offset);
+                Speak(row,first:false,announceChapter:moved && chapterChanged,startAt:offset);
         }
     }
 }
