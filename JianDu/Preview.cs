@@ -74,8 +74,8 @@ static class Preview
             var prefs=Screens.Preferences();
             nav.PushViewController(prefs,false);
             await Verify("settings");
-            var speedCell=prefs.TableView.GetCell(Foundation.NSIndexPath.FromRowSection(3,0))
-                ?? prefs.GetCell(prefs.TableView,Foundation.NSIndexPath.FromRowSection(3,0));
+            var speedPath=Foundation.NSIndexPath.FromRowSection(3,0);
+            var speedCell=prefs.TableView.CellAt(speedPath) ?? prefs.GetCell(prefs.TableView,speedPath);
             if(!speedCell.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
                 throw new Exception("Speed row is not adjustable");
             int beforePct=Screens.SpeechPercent;
