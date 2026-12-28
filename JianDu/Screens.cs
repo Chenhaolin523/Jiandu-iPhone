@@ -357,7 +357,11 @@ static class Screens
             var responses=await Task.WhenAll(sources.Select(async s=>{
                 try {
                     await gate.WaitAsync(budget.Token);
-                    try {return (Hits:await Web.Search(s,q,budget.Token,category),Error:"");}
+                    try {
+                        using var perSource=CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                        perSource.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(70/Math.Ceiling(sources.Length/6.0),4,20)));
+                        return (Hits:await Web.Search(s,q,perSource.Token,category),Error:"");
+                    }
                     finally {gate.Release();}
                 } catch(Exception ex) when(!ct.IsCancellationRequested) {
                     return (Hits:Array.Empty<Result>(),Error:s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));

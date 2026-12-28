@@ -23,6 +23,16 @@ if(args is ["--url",var link]) {
     using var client=Transport.Client();
     using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
     var pack=await SourcePackage.Download(client,link,timeout.Token);
+    int requests=0;
+    using var dryRun=new HttpClient(new Fake((request,ct)=>{
+        requests++;
+        return new(HttpStatusCode.ServiceUnavailable);
+    }));
+    foreach(var candidate in pack.Items.Where(s=>s.Runnable && s.Rule("searchUrl")!="")) {
+        try {await new Online(dryRun).Search(candidate,"测试",default);}
+        catch(Exception ex) when(ex is HttpRequestException or InvalidDataException or JsonException or UriFormatException or ArgumentException) {}
+    }
+    Console.WriteLine($"Offline requests constructed {requests}");
     Console.WriteLine($"Imported {pack.Items.Length}, search candidates {pack.Items.Count(s=>s.Runnable && s.Rule("searchUrl")!="")}, invalid {pack.Errors.Length}");
     return;
 }

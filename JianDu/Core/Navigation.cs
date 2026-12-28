@@ -68,12 +68,13 @@ public static class ReadingNavigation
                 }
             }
             if(unit.Seconds()!=0) {
+                if(!first && left<=0) return new(c,r,forward?0:Boundary(line,line.Length-1));
                 int i=first?Math.Clamp(x,0,line.Length):forward?0:line.Length;
                 while(forward?i<line.Length:i>0) {
                     if(!forward) i--;
                     left-=Weight(line[i]);
-                    if(left<=0) return new(c,r,Boundary(line,i));
                     if(forward) i++;
+                    if(left<=0 && i<line.Length) return new(c,r,Boundary(line,i));
                 }
                 left-=1;
             }

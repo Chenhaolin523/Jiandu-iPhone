@@ -127,6 +127,7 @@ partial class Reader : UITableViewController
         TableView.RowHeight=UITableView.AutomaticDimension;
         TableView.PagingEnabled=false;
         UpdatePage();
+        measuredRate=0;
     }
     void UpdatePage()
     {
@@ -136,7 +137,6 @@ partial class Reader : UITableViewController
         ready.Clear();
         for(int i=0;i<book.Chapters.Length;i++) if(book.Chapters[i].Paragraphs.Length>0) ready.Add(i);
         TableView.ReloadData();
-        if(active) { Save(row,true); if(current==null) Reveal(true); }
     }
     public override void ViewDidAppear(bool animated)
     {
@@ -322,7 +322,7 @@ partial class Reader : UITableViewController
             if(!int.TryParse(text,out int target) || target<1 || target>Lines.Length) {
                 this.Notice("段落编号超出范围",$"可输入 1 到 {Lines.Length}"); return;
             }
-            Stop(); Save(target-1);Reveal(true);
+            Stop(); SelectPosition(chapter,target-1,true);Reveal(true);
         }));
         Add("查看书签",()=>this.Push(Screens.Marks(book,Choose)));
         Add(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",()=>Bookmark(chapter,selected));

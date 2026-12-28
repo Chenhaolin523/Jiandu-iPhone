@@ -9,11 +9,15 @@ sealed class AdjustableButton : UIButton
     public Action<bool>? Adjust;
     public AdjustableButton() : base(CoreGraphics.CGRect.Empty)
     {
-        SetTitleColor(UIColor.SystemBlue,UIControlState.Normal);
+        SetTitleColor(UIColor.Label,UIControlState.Normal);
+        TitleLabel!.Font=UIFont.PreferredBody;
+        TitleLabel.AdjustsFontForContentSizeCategory=true;
+        ShowsLargeContentViewer=true;
+        AddInteraction(new UILargeContentViewerInteraction(null));
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
         TitleLabel!.AdjustsFontSizeToFitWidth=true;
-        TitleLabel.MinimumScaleFactor=.75f;
+        TitleLabel.MinimumScaleFactor=.3f;
         WidthAnchor.ConstraintEqualTo(52).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
     }
@@ -47,6 +51,7 @@ partial class Reader
     {
         playButton.SetTitle(title,UIControlState.Normal);
         playButton.AccessibilityLabel=title;
+        playButton.LargeContentTitle=title;
     }
     void SetupButtons()
     {
@@ -79,6 +84,7 @@ partial class Reader
         int index=(int)Unit;
         string label=(Unit.Seconds()>0?"约 ":"")+Choices[index];
         distanceButton.SetTitle(Short[index],UIControlState.Normal);
+        distanceButton.LargeContentTitle="快进/快退距离，"+label;
         distanceButton.AccessibilityLabel="快进/快退距离";
         playButton.AccessibilityValue=distanceButton.AccessibilityValue=label;
         var choices=Choices.Select((name,i)=>{
@@ -142,7 +148,8 @@ partial class Reader
             if(!active || task.IsCancellationRequested) return;
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
-            Reveal(!playing);
+            // Keep VoiceOver on the adjustable control for successive jumps.
+            Reveal(false);
             Haptic();
             if(!playing || paused) UI.Say($"{book.Chapters[chapter].Title}，第 {row+1} 段，第 {offset+1} 字");
         } catch(Exception ex) {

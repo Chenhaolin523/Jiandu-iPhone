@@ -217,7 +217,7 @@ public static class Import
             string fallback=labels.GetValueOrDefault("")??page.QuerySelector("h1,h2,h3")?.TextContent.Trim()??page.Title?.Trim()??"";
             var markers=new Dictionary<IElement,string>();
             foreach(var e in page.Body.QuerySelectorAll("[id],a[name]")) {
-                string key=e.Id??e.GetAttribute("name")??"";
+                string key=e.Id is {Length:>0} elementId?elementId:e.GetAttribute("name")??"";
                 if(key!="" && labels.TryGetValue(key,out var nameAt)) markers.TryAdd(e,nameAt);
             }
             if(markers.Count<2) {

@@ -80,6 +80,14 @@ static class Preview
             nav.PushViewController(Screens.Sources(),false);
             await Verify("sources");
             nav.PopToRootViewController(false);
+            var stress=sample with {Id="preview-paging",Chapters=Enumerable.Range(0,1922)
+                .Select(i=>new Chapter($"第 {i+1} 章",Enumerable.Repeat(sample.Chapters[0].Paragraphs[0],16).ToArray())).ToArray()};
+            var longReader=new Reader(stress,900,0);
+            nav.PushViewController(longReader,false);
+            await Task.Delay(350);
+            longReader.VerifyPaging();
+            report.Add("Large book chapter 901, paging in both directions and chapter boundaries OK");
+            nav.PopToRootViewController(false);
             nav.PushViewController(new Reader(sample,0,0),false);
             await Task.Delay(600);
             var scene=window.WindowScene!;
@@ -132,6 +140,20 @@ partial class Reader
         playButton.AccessibilityDecrement();
         if(row!=0) throw new Exception("Reverse failed");
         SetDistance(0);
+    }
+    internal void VerifyPaging()
+    {
+        if(!TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Large book position");
+        var start=TableView.ContentOffset.Y;
+        if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Left) || TableView.ContentOffset.Y<=start)
+            throw new Exception("Forward page");
+        var after=TableView.ContentOffset.Y;
+        if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Right) || TableView.ContentOffset.Y>=after)
+            throw new Exception("Previous page");
+        Change(899,0);
+        if(chapter!=899 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==899)) throw new Exception("Previous chapter position");
+        Change(900,0);
+        if(chapter!=900 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Next chapter position");
     }
     internal void VerifyInterruptions()
     {

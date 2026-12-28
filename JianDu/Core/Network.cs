@@ -23,7 +23,7 @@ public static class Transport
     public static async Task<string> Text(HttpResponseMessage response, CancellationToken token)
     {
         response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024);
+        await response.Content.LoadIntoBufferAsync(4 * 1024 * 1024).WaitAsync(token);
         var bytes=await response.Content.ReadAsByteArrayAsync(token);
         string? charset=response.Content.Headers.ContentType?.CharSet?.Trim('"','\'');
         if(string.IsNullOrWhiteSpace(charset) && response.Content.Headers.ContentType?.MediaType!="application/json") {
@@ -112,13 +112,19 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         if (!SameSite(origin,target)) throw new InvalidDataException("书源指向其他站点，已停止。");
         return target.AbsoluteUri;
     }
-    async Task<(string Text,string Url)> Page(Source src,string url,CancellationToken token)
+    async Task<(string Text,string Url)> Page(Source src,string url,CancellationToken token,string? form=null)
     {
         string current=Link(src,src.Url,url);
         for(int hop=0;hop<=5;hop++) {
-            using var response=await client.GetAsync(current,HttpCompletionOption.ResponseHeadersRead,token);
+            using var request=new HttpRequestMessage(form==null?HttpMethod.Get:HttpMethod.Post,current);
+            if(form!=null) {
+                request.Content=new ByteArrayContent(Encoding.ASCII.GetBytes(form));
+                request.Content.Headers.ContentType=new("application/x-www-form-urlencoded");
+            }
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
             if((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is {} location) {
                 current=Link(src,current,location.OriginalString);
+                if((int)response.StatusCode is 301 or 302 or 303) form=null;
                 continue;
             }
             return (await Transport.Text(response,token),current);
@@ -129,12 +135,56 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
     {
         if (string.IsNullOrWhiteSpace((await Page(src,src.Url,token)).Text)) throw new InvalidDataException("书源首页为空。");
     }
-    static string Expand(string raw,string query,int page=1)=>raw.Replace("{{key}}",Uri.EscapeDataString(query))
-        .Replace("{{page}}",page.ToString()).Replace("{{page-1}}",(page-1).ToString()).Replace("{{page+1}}",(page+1).ToString());
+    // Only declarative GET / form POST options. Never relay source cookies, scripts or arbitrary headers.
+    static (string Url,string? Form) SearchRequest(string raw,string query)
+    {
+        string? form=null;
+        Encoding encoding=Encoding.UTF8;
+        var delimiter=System.Text.RegularExpressions.Regex.Match(raw,@",\s*\{(?!\{)",
+            System.Text.RegularExpressions.RegexOptions.None,TimeSpan.FromMilliseconds(100));
+        if(delimiter.Success) {
+            int comma=delimiter.Index;
+            using var doc=JsonDocument.Parse(raw[(comma+1)..]);
+            var options=doc.RootElement;
+            foreach(var prop in options.EnumerateObject())
+                if(prop.Name is not ("method" or "body" or "charset"))
+                    throw new InvalidDataException("尚不支持此搜索参数："+prop.Name);
+            string Value(string key)=>options.TryGetProperty(key,out var node)?node.ToString().Trim():"";
+            int codepage=Value("charset").ToLowerInvariant() switch {
+                "" or "utf-8" or "utf8"=>65001,"gb2312" or "gbk"=>936,"gb18030"=>54936,
+                _=>throw new InvalidDataException("暂不支持这个书源的查询编码。")
+            };
+            encoding=Encoding.GetEncoding(codepage,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
+            var method=Value("method").ToUpperInvariant();
+            var body=Value("body");
+            if(method=="POST" && body.Contains('=') && body.Contains("{{key}}") && !body.StartsWith('{') && body.Length<16384)
+                form=body;
+            else if(method is not ("" or "GET") || body!="") throw new InvalidDataException("仅支持 GET 或表单搜索。");
+            raw=raw[..comma].Trim();
+        }
+        string Encode(string text) {
+            var result=new StringBuilder();
+            foreach(byte b in encoding.GetBytes(text)) {
+                if(char.IsAsciiLetterOrDigit((char)b) || "-_.~".Contains((char)b)) result.Append((char)b);
+                else result.Append('%').Append(b.ToString("X2"));
+            }
+            return result.ToString();
+        }
+        string Expand(string value) {
+            var template=value.Replace("{{key}}",Encode(query)).Replace("{{page}}","1")
+                .Replace("{{page-1}}","0").Replace("{{page+1}}","2");
+            if(template.Contains("{{") || template.Contains("<js>",StringComparison.OrdinalIgnoreCase) ||
+                template.Contains("@js:",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("搜索依赖动态脚本。");
+            return System.Text.RegularExpressions.Regex.Replace(template,@"[^\x21-\x7E]+",m=>Encode(m.Value),
+                System.Text.RegularExpressions.RegexOptions.None,TimeSpan.FromMilliseconds(100));
+        }
+        return (Expand(raw),form==null?null:Expand(form));
+    }
     public async Task<Result[]> Search(Source src,string query,CancellationToken token,string? category=null)
     {
-        var url=Link(src,src.Url,Expand(category??src.Rule("searchUrl"),query));
-        var (text,finalUrl)=await Page(src,url,token);
+        var req=SearchRequest(category??src.Rule("searchUrl"),query);
+        var (text,finalUrl)=await Page(src,req.Url,token,req.Form);
         return await Task.Run(()=>{
             using var page=new RulePage(text,transform);
             string section=category==null || src.Rule("ruleExplore","bookList")=="" ? "ruleSearch":"ruleExplore";
