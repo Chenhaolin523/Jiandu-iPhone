@@ -13,7 +13,7 @@ partial class Reader
 
     public override void LoadView()
     {
-        var table=new ReadingTable {Turn=TurnPage};
+        var table=new ReadingTable {Turn=TurnPage,MagicTap=PerformMagicTap};
         TableView=table;
         table.Delegate=this;
         table.DataSource=this;

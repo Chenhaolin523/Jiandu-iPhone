@@ -145,6 +145,13 @@ partial class Reader : UITableViewController
         for(int i=0;i<book.Chapters.Length;i++) if(book.Chapters[i].Paragraphs.Length>0) ready.Add(i);
         TableView.ReloadData();
     }
+    public override bool AccessibilityPerformMagicTap()=>PerformMagicTap();
+    internal bool PerformMagicTap()
+    {
+        if(!active || PresentedViewController!=null) return false;
+        Toggle();
+        return true;
+    }
     public override void ViewDidAppear(bool animated)
     {
         base.ViewDidAppear(animated);
@@ -152,10 +159,7 @@ partial class Reader : UITableViewController
         if(NavigationController?.InteractivePopGestureRecognizer is {} back)
             swipeRight?.RequireGestureRecognizerToFail(back);
         ObserveAudio();
-        State.MagicTap=()=> {
-            if(!active || PresentedViewController!=null) return false;
-            Toggle();return true;
-        };
+        State.MagicTap=PerformMagicTap;
         started=Environment.TickCount64;
         Save(row,true);
         Reveal(true);

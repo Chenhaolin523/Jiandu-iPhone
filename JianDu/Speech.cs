@@ -84,6 +84,7 @@ partial class Reader
     void Toggle()
     {
         resumeAfterCall=false;
+        UI.Haptic();
         if(current==null) {if(loading==null) Start(row);return;}
         if(paused) Resume(); else Pause();
     }

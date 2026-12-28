@@ -7,6 +7,7 @@ using static State;
 sealed class AdjustableButton : UIButton
 {
     public Action<bool>? Adjust;
+    public Func<bool>? MagicTap;
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
         var font=UIFont.PreferredSubheadline ?? UI.BodyFont;
@@ -30,11 +31,14 @@ sealed class AdjustableButton : UIButton
     }
     public override void AccessibilityIncrement()=>Adjust?.Invoke(true);
     public override void AccessibilityDecrement()=>Adjust?.Invoke(false);
+    public override bool AccessibilityPerformMagicTap()=>MagicTap?.Invoke()??base.AccessibilityPerformMagicTap();
 }
 sealed class ReadingTable : UITableView
 {
     public Func<UIAccessibilityScrollDirection,bool>? Turn;
+    public Func<bool>? MagicTap;
     public ReadingTable() : base(CoreGraphics.CGRect.Empty,UITableViewStyle.Grouped) {}
+    public override bool AccessibilityPerformMagicTap()=>MagicTap?.Invoke()??base.AccessibilityPerformMagicTap();
     public override bool AccessibilityScroll(UIAccessibilityScrollDirection direction)
     {
         if(direction is UIAccessibilityScrollDirection.Left or UIAccessibilityScrollDirection.Right)
@@ -64,12 +68,14 @@ partial class Reader
     {
         SetPlayTitle("播放");
         playButton.Adjust=Seek;
+        playButton.MagicTap=PerformMagicTap;
         playButton.TouchUpInside+=(_,_)=>Toggle();
         playButton.AccessibilityIdentifier="reader.speech";
         playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
         distanceButton.AccessibilityIdentifier="reader.jump";
         distanceButton.AccessibilityHint="上下轻扫调整，轻点两下选择距离或跳转";
         distanceButton.Adjust=forward=>SetDistance((int)Unit+(forward?1:-1));
+        distanceButton.MagicTap=PerformMagicTap;
         distanceButton.ShowsMenuAsPrimaryAction=true;
         RefreshDistance();
     }

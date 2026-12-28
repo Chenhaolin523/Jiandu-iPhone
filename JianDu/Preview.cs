@@ -61,14 +61,14 @@ static class Preview
                 throw new Exception("Missing reader controls");
             await reader.VerifyReading();
             report.Add("Continuous chapter sections, previous chapter and adjustable buttons OK");
-            if(State.MagicTap?.Invoke()!=true) throw new Exception("Missing Magic Tap");
+            if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap failed");
             await Task.Delay(250);
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="暂停")) throw new Exception("Failed to start speech");
-            State.MagicTap.Invoke();
+            if(!reader.TableView.AccessibilityPerformMagicTap()) throw new Exception("Table Magic Tap pause failed");
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="继续")) throw new Exception("Failed to pause");
-            State.MagicTap.Invoke();
+            if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap resume failed");
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="暂停")) throw new Exception("Failed to resume");
-            report.Add("Magic Tap start/pause/resume controls OK");
+            report.Add("Magic Tap responder-chain start/pause/resume controls OK");
             reader.VerifyInterruptions();
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
             var prefs=Screens.Preferences();
