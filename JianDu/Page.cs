@@ -198,10 +198,10 @@ class Page : UITableViewController
         string.IsNullOrEmpty(sections[(int)section].Title) ? 0.01f : UITableView.AutomaticDimension;
     public override nfloat EstimatedHeightForHeader(UITableView table,nint section) =>
         string.IsNullOrEmpty(sections[(int)section].Title) ? 0.01f : 44;
-    public override UIView? GetViewForHeader(UITableView table,nint section)
+    public override UIView GetViewForHeader(UITableView table,nint section)
     {
         var title=sections[(int)section].Title;
-        if(string.IsNullOrEmpty(title)) return null;
+        if(string.IsNullOrEmpty(title)) return null!;
         var header=table.DequeueReusableHeaderFooterView("header") ?? new UITableViewHeaderFooterView(new NSString("header"));
         var content=UI.Text(title);
         content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
