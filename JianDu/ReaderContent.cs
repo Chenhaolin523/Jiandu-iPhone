@@ -9,6 +9,7 @@ partial class Reader
     readonly HashSet<int> ready=[],failed=[];
     readonly Dictionary<int,Task> pending=[];
     CancellationTokenSource lifetime=new();
+    UISwipeGestureRecognizer? swipeRight;
 
     public override void LoadView()
     {
@@ -16,12 +17,14 @@ partial class Reader
         TableView=table;
         table.Delegate=this;
         table.DataSource=this;
-        foreach(var direction in new[]{UISwipeGestureRecognizerDirection.Left,UISwipeGestureRecognizerDirection.Right}) {
-            table.AddGestureRecognizer(new UISwipeGestureRecognizer(()=>{
-                if(!UIAccessibility.IsVoiceOverRunning) TurnPage(direction==UISwipeGestureRecognizerDirection.Left?
-                    UIAccessibilityScrollDirection.Left:UIAccessibilityScrollDirection.Right);
-            }) {Direction=direction});
-        }
+        var left=new UISwipeGestureRecognizer(()=>{
+            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Left);
+        }) {Direction=UISwipeGestureRecognizerDirection.Left};
+        swipeRight=new UISwipeGestureRecognizer(()=>{
+            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Right);
+        }) {Direction=UISwipeGestureRecognizerDirection.Right};
+        table.AddGestureRecognizer(left);
+        table.AddGestureRecognizer(swipeRight);
     }
     void SelectPosition(int c,int n,bool force=false)
     {
@@ -46,7 +49,7 @@ partial class Reader
         catch(Exception) {
             if(!active || ready.Contains(c)) return;
             failed.Add(c);
-            TableView.ReloadSections(NSIndexSet.FromIndex(c),UITableViewRowAnimation.None);
+            ReloadPreservingViewport(c);
         }
     }
     async Task LoadSection(int c,CancellationToken ct)
@@ -68,7 +71,28 @@ partial class Reader
         await Screens.EnsureChapter(book,c,timeout.Token);
         token.ThrowIfCancellationRequested();
         failed.Remove(c);
-        if(ready.Add(c)) TableView.ReloadSections(NSIndexSet.FromIndex(c),UITableViewRowAnimation.None);
+        if(ready.Add(c)) ReloadPreservingViewport(c);
+    }
+    // Keep the currently visible chapter anchored when an earlier chapter expands from its 1-row stub.
+    void ReloadPreservingViewport(int section)
+    {
+        var anchor=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).FirstOrDefault();
+        bool above=anchor!=null && section<anchor.Section;
+        double offsetFromTop=above?TableView.RectForRowAtIndexPath(anchor!).Y-TableView.ContentOffset.Y:0;
+        bool wasReflowing=reflowing;
+        reflowing=true;
+        try {
+            UIView.PerformWithoutAnimation(()=>{
+                TableView.ReloadSections(NSIndexSet.FromIndex(section),UITableViewRowAnimation.None);
+                if(!above) return;
+                TableView.LayoutIfNeeded();
+                double newY=TableView.RectForRowAtIndexPath(anchor!).Y;
+                double min=-TableView.AdjustedContentInset.Top;
+                double max=Math.Max(min,TableView.ContentSize.Height-TableView.Bounds.Height+TableView.AdjustedContentInset.Bottom);
+                TableView.SetContentOffset(new CGPoint(TableView.ContentOffset.X,Math.Clamp(newY-offsetFromTop,min,max)),false);
+                TableView.LayoutIfNeeded();
+            });
+        } finally {reflowing=wasReflowing;}
     }
     public override void WillDisplay(UITableView table,UITableViewCell cell,NSIndexPath path)
     {
@@ -124,6 +148,12 @@ partial class Reader
         var visible=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).ToArray();
         if(visible is not {Length:>0}) return false;
         var path=visible.FirstOrDefault(p=>TableView.RectForRowAtIndexPath(p).Y>=y-1)??visible[0];
+        if(!ready.Contains(path.Section)) {
+            Warm(path.Section);
+            UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
+                new NSString($"{book.Chapters[path.Section].Title}，正在加载"));
+            return true;
+        }
         if(current==null) SelectPosition(path.Section,path.Row);
         UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
             new NSString($"{book.Chapters[path.Section].Title}，第 {path.Row+1} 段"));

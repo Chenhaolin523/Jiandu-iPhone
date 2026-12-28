@@ -34,9 +34,13 @@ public class ReaderScene : UIWindowSceneDelegate
                 State.Prefs.SetBool(true,"initialized");
             }
             var tabs = new UITabBarController();
-            UINavigationController Tab(Page page,string icon) => new(page) {
-                TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon),0)
-            };
+            UINavigationController Tab(Page page,string icon) {
+                var nav=new UINavigationController(page) {
+                    TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon),0)
+                };
+                nav.NavigationBar.PrefersLargeTitles=true;
+                return nav;
+            }
             tabs.ViewControllers = [Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"safari"),
                                     Tab(Screens.Settings(),"gearshape")];
             Window.RootViewController = tabs;

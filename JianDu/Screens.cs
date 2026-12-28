@@ -60,17 +60,17 @@ static class Screens
                 ct.ThrowIfCancellationRequested();
                 p.Refresh();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
-            }),"TXT、EPUB");
+            }),"TXT、EPUB",symbol:"square.and.arrow.down");
             var all=Db.Shelf();
             p.Add("搜索图书",()=>p.Input("搜索书架","输入书名或作者，留空显示全部",filter,t=>{
                 filter=t;group="";p.Refresh();
                 UI.Say($"找到 {all.Count(e=>e.Matches(filter))} 本书");
-            }),filter==""?"按书名或作者搜索书架":filter);
-            if(filter!="") p.Add("清除搜索",()=>{filter="";p.Refresh();});
+            }),filter==""?"按书名或作者搜索书架":filter,symbol:"magnifyingglass");
+            if(filter!="") p.Add("清除搜索",()=>{filter="";p.Refresh();},symbol:"xmark.circle");
             var groups=all.Select(x=>x.Group).Where(x=>x!="").Distinct().ToList();
             if (groups.Count>0 || group!="") p.Add("选择分组",()=>p.Push(new Page("分组",q=> {
                 foreach(var g in groups.Prepend("")) q.Add(g==""?"所有分组":g,()=>{group=g;q.Back();},selected:g==group);
-            })),group==""?"所有分组":group);
+            })),group==""?"所有分组":group,symbol:"folder");
             var entries=all.Where(x=>(group==""||x.Group==group) &&
                 x.Matches(filter)).ToArray();
             p.Header($"我的书籍，{entries.Length} 本");
@@ -97,7 +97,7 @@ static class Screens
                 options.Add(new("从书架移除",()=>p.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
                     Db.Delete(e.Id);p.Refresh();UI.Say("已移除");
                 },true),true));
-                p.Add(e.Title,()=>Open("阅读"),desc+"，已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray());
+                p.Add(e.Title,()=>Open("阅读"),desc+"，已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray(),symbol:e.Cover is {Length:>0}?null:"book.closed");
             }
         });
     }
@@ -161,15 +161,15 @@ static class Screens
     });
 
     public static Page Settings()=>new("设置",p=>{
-        p.Add("阅读与听书",()=>p.Push(Preferences()));
-        p.Add("书源管理",()=>p.Push(Sources()));
-        p.Add("备份与恢复",()=>p.Push(Backups()));
-        p.Add("WebDAV 同步",()=>p.Push(Sync()));
+        p.Add("阅读与听书",()=>p.Push(Preferences()),symbol:"textformat.size");
+        p.Add("书源管理",()=>p.Push(Sources()),symbol:"globe");
+        p.Add("备份与恢复",()=>p.Push(Backups()),symbol:"externaldrive");
+        p.Add("WebDAV 同步",()=>p.Push(Sync()),symbol:"icloud");
         p.Add("阅读历史",()=>p.Push(new Page("阅读历史",q=> {
             foreach(var entry in Db.Shelf().Where(e=>e.At.Modified>0))
                 q.Add(entry.Title,()=>OpenDetail(q,entry.Id),DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified)
-                    .LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds));
-        })));
+                    .LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds),symbol:"book.closed");
+        })),symbol:"clock");
         p.Header("使用帮助");
         p.Add("阅读正文时，点按段落打开操作。旁白用户也可以通过转子选择书签和朗读。");
         p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏可继续，离开正文会停止。");
@@ -287,11 +287,11 @@ static class Screens
             }));
     }
     public static Page Sources()=>new("书源管理",p=>{
-        p.Add("从链接导入书源",()=>Link(p),"HTTPS 书源 JSON 直链");
+        p.Add("从链接导入书源",()=>Link(p),"HTTPS 书源 JSON 直链",symbol:"link");
         p.Add("导入书源",()=>p.Pick(false,async (file,ct)=>{
             PreviewSources(p,await Task.Run(()=>SourcePackage.Read(file),ct),ct);
-        },sources:true),"支持阅读 JSON 或备份 ZIP。请只导入可信且获授权的书源。");
-        p.Add("新建书源",()=>p.Push(new Editor(null)));
+        },sources:true),"支持阅读 JSON 或备份 ZIP。请只导入可信且获授权的书源。",symbol:"doc.badge.plus");
+        p.Add("新建书源",()=>p.Push(new Editor(null)),symbol:"plus.circle");
         var all=Db.Sources();
         if(all.Count>0) p.Add("导出全部书源",()=>p.Ask("导出未加密的 JSON？",
             "原始字段可能包含登录信息、请求头和脚本。请保存在私人目录。","导出",()=>p.Work("正在导出",async ct=>{
@@ -325,9 +325,9 @@ static class Screens
     });
 
     public static Page Discover()=>new("发现",p=>{
-        p.Add("多书源搜索",()=>SearchBox(p));
-        p.Add("从链接导入书源",()=>Link(p));
-        p.Add("管理书源",()=>p.Push(Sources()));
+        p.Add("多书源搜索",()=>SearchBox(p),symbol:"magnifyingglass");
+        p.Add("从链接导入书源",()=>Link(p),symbol:"link");
+        p.Add("管理书源",()=>p.Push(Sources()),symbol:"slider.horizontal.3");
         var sources=Db.Sources().Where(s=>s.Runnable).ToList();
         if (sources.Count==0) p.Add("暂无可用的文字书源，请在管理书源中查看原因。");
         foreach(var src in sources) {

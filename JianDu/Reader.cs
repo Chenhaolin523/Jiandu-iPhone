@@ -107,6 +107,13 @@ partial class Reader : UITableViewController
         OverrideUserInterfaceStyle=Screens.Option("paper",3) switch {1=>UIUserInterfaceStyle.Light,2=>UIUserInterfaceStyle.Dark,_=>UIUserInterfaceStyle.Unspecified};
         TableView.BackgroundColor=UIColor.SystemBackground;
         TableView.SeparatorStyle=UITableViewCellSeparatorStyle.None;
+        NavigationItem.LargeTitleDisplayMode=UINavigationItemLargeTitleDisplayMode.Never;
+        if(NavigationController?.Toolbar is {} bar) {
+            var appearance=new UIToolbarAppearance();
+            appearance.ConfigureWithDefaultBackground();
+            bar.StandardAppearance=appearance;
+            bar.ScrollEdgeAppearance=appearance;
+        }
         UI.Layout(TableView);
         TableView.AccessibilityIdentifier="reader.paragraphs";
         Arrange();
@@ -142,6 +149,8 @@ partial class Reader : UITableViewController
     {
         base.ViewDidAppear(animated);
         active=true;
+        if(NavigationController?.InteractivePopGestureRecognizer is {} back)
+            swipeRight?.RequireGestureRecognizerToFail(back);
         ObserveAudio();
         State.MagicTap=()=> {
             if(!active || PresentedViewController!=null) return false;
@@ -237,7 +246,11 @@ partial class Reader : UITableViewController
         header.Tag=section;
         var content=UI.Text(title);
         content.TextProperties.Color=UIColor.Label;
-        content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        var headingFont=UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Title2);
+        if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold)
+            headingFont=UIFont.FromDescriptor(bold,0);
+        content.TextProperties.Font=headingFont;
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(24,UI.Large?12:20,12,UI.Large?12:20);
         header.ContentConfiguration=content;
         header.IsAccessibilityElement=true;
         header.AccessibilityLabel=title;
@@ -258,15 +271,21 @@ partial class Reader : UITableViewController
             return stub;
         }
         var cell=table.DequeueReusableCell("paragraph")??new UITableViewCell(UITableViewCellStyle.Default,"paragraph");
-        var content=UI.Text(book.Chapters[c].Paragraphs[n]);
-        content.TextProperties.Font=Screens.Option("font",3) switch {
+        var text=book.Chapters[c].Paragraphs[n];
+        var font=Screens.Option("font",3) switch {
             1=>UIFont.PreferredTitle3 ?? UI.BodyFont,2=>UIFont.PreferredTitle2 ?? UI.BodyFont,_=>UI.BodyFont
         };
+        var style=new NSMutableParagraphStyle {LineHeightMultiple=1.38f,LineBreakMode=UILineBreakMode.WordWrap};
+        var content=UI.Text(text);
+        content.AttributedText=new NSAttributedString(text,new UIStringAttributes {
+            Font=font,ForegroundColor=UIColor.Label,ParagraphStyle=style
+        });
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(10,UI.Large?12:20,10,UI.Large?12:20);
         cell.ContentConfiguration=content;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityIdentifier=$"reader.chapter.{c}.paragraph.{n}";
         cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-        cell.AccessibilityLabel=book.Chapters[c].Paragraphs[n];
+        cell.AccessibilityLabel=text;
         cell.AccessibilityHint=null;
         Configure(cell,c,n);
         return cell;
@@ -274,7 +293,18 @@ partial class Reader : UITableViewController
     void Configure(UITableViewCell cell,int c,int n)
     {
         bool saved=marked.Contains((c,n));
-        cell.Accessory=saved?UITableViewCellAccessory.Checkmark:UITableViewCellAccessory.None;
+        if(saved) {
+            if(cell.AccessoryView is not UIImageView) {
+                var mark=new UIImageView(UIImage.GetSystemImage("bookmark.fill")) {
+                    TintColor=UIColor.SystemBlue,IsAccessibilityElement=false
+                };
+                mark.SizeToFit();
+                cell.AccessoryView=mark;
+            }
+        } else {
+            cell.AccessoryView=null;
+        }
+        cell.Accessory=UITableViewCellAccessory.None;
         cell.AccessibilityValue=saved?"已加书签":null;
         UIAccessibilityCustomAction Do(string name,Action act)=>new(name,(UIAccessibilityCustomActionHandler)(_=>{act();return true;}));
         var actions=new List<UIAccessibilityCustomAction> {

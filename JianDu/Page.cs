@@ -76,9 +76,9 @@ static class UI
         content.SecondaryTextProperties.LineBreakMode=UILineBreakMode.WordWrap;
         content.TextToSecondaryTextVerticalPadding=Large?10:5;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
-        content.SecondaryTextProperties.Color=UIColor.Label;
+        content.SecondaryTextProperties.Color=UIAccessibility.IsDarkerSystemColorsEnabled?UIColor.Label:UIColor.SecondaryLabel;
         int inset=Large?10:16;
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(15,inset,15,inset);
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,inset,14,inset);
         return content;
     }
 }
@@ -86,7 +86,7 @@ static class UI
 class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null,string? Symbol=null);
     readonly List<Item> items=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
@@ -100,8 +100,8 @@ class Page : UITableViewController
         build=contents;
         NavigationItem.BackButtonTitle="返回";
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null)
-        => items.Add(new(name,run,detail,cover,selected,false,options));
+    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null)
+        => items.Add(new(name,run,detail,cover,selected,false,options,symbol));
     public void Header(string name) => items.Add(new(name,null,null,null,false,true));
     public override void ViewWillAppear(bool animated)
     {
@@ -147,13 +147,23 @@ class Page : UITableViewController
         var item=items[path.Row];
         var cell=table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice");
         var content=UI.Text(item.Name,item.Detail);
-        if (item.Heading) content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        if (item.Heading) {
+            content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+            content.TextProperties.Color=UIColor.Label;
+            content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(16,UI.Large?10:16,10,UI.Large?10:16);
+        }
         if (item.Cover is {Length:>0} cover && !UI.Large && table.Bounds.Width>=360) {
             using var data = NSData.FromArray(cover);
             content.Image=UIImage.LoadFromData(data);
-            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(48,64);
+            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(48,66);
+            content.ImageProperties.CornerRadius=6;
+        } else if (item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
+            content.Image=UIImage.GetSystemImage(sym);
+            content.ImageProperties.TintColor=UIColor.SystemBlue;
+            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(24,24);
         }
         cell.ContentConfiguration=content;
+        cell.BackgroundConfiguration=item.Heading?UIBackgroundConfiguration.ClearConfiguration:null;
         cell.Accessory=item.Selected? UITableViewCellAccessory.Checkmark : UITableViewCellAccessory.None;
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;

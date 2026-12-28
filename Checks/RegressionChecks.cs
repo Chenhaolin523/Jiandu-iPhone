@@ -29,18 +29,27 @@ static class RegressionChecks
             var incoming=await SourcePackage.Download(linkClient," https://book.invalid/list ",default);
             check(incoming.Items.Single().Runnable,"通过 HTTPS 链接和 CDN 导入 JSON");
         }
+        using(var gbkLinkClient=new HttpClient(new Fake((request,ct)=>
+            new(HttpStatusCode.OK){Content=new ByteArrayContent(Encoding.GetEncoding(54936).GetBytes("["+source.Json+"]"))}))) {
+            var incoming=await SourcePackage.Download(gbkLinkClient,"https://book.invalid/gbk.json",default);
+            check(incoming.Items.Single().Name=="测试","书源链接支持 GB18030 回退解码");
+        }
         using(var blocked=new HttpClient(new Fake((request,ct)=>new(HttpStatusCode.Redirect){Headers={Location=new Uri("http://bad.invalid/")}}))) {
             try {await SourcePackage.Download(blocked,"https://book.invalid/list",default);throw new Exception("downgrade");}
             catch(InvalidDataException) {check(true,"书源链接拒绝降级重定向");}
         }
         var post=Source.Parse(source.Json.Replace("\"/s\"",JsonSerializer.Serialize(
-            """/s,{"method":"POST","charset":"GBK","body":"key={{key}}&page={{page}}"}"""))).Single();
+            """/s,{"method":"POST","charset":"GBK","body":"key={{key}}&page={{page}}","webView":false,"headers":{}}"""))).Single();
         using(var formClient=new HttpClient(new Fake((request,ct)=>{
             check(request.Method==HttpMethod.Post && request.Content!.Headers.ContentType!.MediaType=="application/x-www-form-urlencoded" &&
                 request.Content.ReadAsStringAsync(ct).GetAwaiter().GetResult()=="key=%D6%D0%CE%C4%26%3D&page=1",
-                "表单 POST 按 GBK 编码，防止关键词改变参数");
+                "表单 POST 按 GBK 编码，兼容无害 webView:false 参数");
             return new(HttpStatusCode.OK){Content=new StringContent("<a href='book'>书名</a>")};
         }))) check((await new Online(formClient).Search(post,"中文&=",default)).Single().Name=="书名","书源 POST 搜索结果解析");
+        var webViewPost=Source.Parse(source.Json.Replace("\"/s\"",JsonSerializer.Serialize(
+            """/s,{"method":"POST","body":"key={{key}}","webView":true}"""))).Single();
+        try {await new Online(real).Search(webViewPost,"q",default);throw new Exception("webView accepted");}
+        catch(InvalidDataException) {check(true,"继续拒绝启用 webView 的搜索参数");}
         foreach(string to in new[]{"https://www.book.invalid/path/results","https://different.invalid/test","http://book.invalid/s","/s"}) {
             int calls=0;
             using var redirects=new HttpClient(new Fake((request,ct)=>{
@@ -75,7 +84,8 @@ static class RegressionChecks
         check(wrapped.Chapters.Length==3 && wrapped.Chapters[0].Paragraphs.Length==2 &&
             wrapped.Chapters[2].Title=="【3 第3章】","导出编号覆盖重复内层章名，保留正文");
         check(new[]{"第 １２ 章 逗号","卷二 山川","正文 第五回","Chapter IV","序言","001. 月亮","【第四章】","尾聲"}
-            .All(Import.IsHeading) && !Import.IsHeading("一回头，他看到了小鸟") && !Import.IsHeading("3.14 米"),
+            .All(Import.IsHeading) && !Import.IsHeading("一回头，他看到了小鸟") && !Import.IsHeading("3.14 米") &&
+            !Import.IsHeading("10:30 出发") && !Import.IsHeading("三、五个人站在门口说着今天的事情"),
             "中英标题、全角数字和正文误判");
         string[][] chapters=[["今天。明天！","第一句。第二句。"],["最后一章。"],[new string('甲',180)+"𠮷。"]];
         Task<Cursor?> JumpTo(Cursor from,Jump jump,bool forward)=>ReadingNavigation.Move(from,jump,forward,chapters.Length,

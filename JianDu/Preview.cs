@@ -80,13 +80,17 @@ static class Preview
             nav.PushViewController(Screens.Sources(),false);
             await Verify("sources");
             nav.PopToRootViewController(false);
-            var stress=sample with {Id="preview-paging",Chapters=Enumerable.Range(0,1922)
+            var stressFull=sample with {Id="preview-paging",Chapters=Enumerable.Range(0,1922)
                 .Select(i=>new Chapter($"第 {i+1} 章",Enumerable.Repeat(sample.Chapters[0].Paragraphs[0],16).ToArray())).ToArray()};
+            State.Db.Save(stressFull);
+            var stress=State.Db.Open("preview-paging",false);
+            await Screens.EnsureChapter(stress,900,default);
             var longReader=new Reader(stress,900,0);
             nav.PushViewController(longReader,false);
-            await Task.Delay(350);
-            longReader.VerifyPaging();
-            report.Add("Large book chapter 901, paging in both directions and chapter boundaries OK");
+            await Task.Delay(500);
+            await longReader.VerifyPaging();
+            State.Db.Delete("preview-paging");
+            report.Add("Large book chapter 901, async prior-chapter expansion anchor and bidirectional paging OK");
             nav.PopToRootViewController(false);
             nav.PushViewController(new Reader(sample,0,0),false);
             await Task.Delay(600);
@@ -141,9 +145,11 @@ partial class Reader
         if(row!=0) throw new Exception("Reverse failed");
         SetDistance(0);
     }
-    internal void VerifyPaging()
+    internal async Task VerifyPaging()
     {
-        if(!TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Large book position");
+        for(int i=0;i<30 && !ready.Contains(899);i++) await Task.Delay(50);
+        if(!ready.Contains(899)) throw new Exception("Prior chapter did not warm");
+        if(!TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Prior chapter expansion shifted viewport away from chapter 901");
         var start=TableView.ContentOffset.Y;
         if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Left) || TableView.ContentOffset.Y<=start)
             throw new Exception("Forward page");
@@ -157,6 +163,14 @@ partial class Reader
     }
     internal void VerifyInterruptions()
     {
+        var remote=MediaPlayer.MPRemoteCommandCenter.Shared;
+        SetDistance((int)Jump.Seconds15);
+        if(!remote.SkipForwardCommand.Enabled || remote.NextTrackCommand.Enabled)
+            throw new Exception("Timed mode left track commands enabled");
+        SetDistance((int)Jump.Paragraph);
+        if(remote.SkipForwardCommand.Enabled || !remote.NextTrackCommand.Enabled)
+            throw new Exception("Logical mode did not swap to track commands");
+        SetDistance((int)Jump.Seconds15);
         var before=current;
         int position=row;
         HandleInterruption(true,false);

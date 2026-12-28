@@ -7,18 +7,24 @@ using static State;
 sealed class AdjustableButton : UIButton
 {
     public Action<bool>? Adjust;
-    public AdjustableButton() : base(CoreGraphics.CGRect.Empty)
+    public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
-        SetTitleColor(UIColor.Label,UIControlState.Normal);
-        TitleLabel!.Font=UIFont.PreferredBody;
+        var font=UIFont.GetPreferredFontForTextStyle(UIFontTextStyle.Subheadline);
+        if(primary && font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold)
+            font=UIFont.FromDescriptor(bold,0);
+        SetTitleColor(primary?UIColor.White:UIColor.Label,UIControlState.Normal);
+        BackgroundColor=primary?UIColor.FromRGB(0,86,179):UIColor.SecondarySystemFill;
+        Layer.CornerRadius=10;
+        Layer.MasksToBounds=true;
+        TitleLabel!.Font=font;
         TitleLabel.AdjustsFontForContentSizeCategory=true;
         ShowsLargeContentViewer=true;
         AddInteraction(new UILargeContentViewerInteraction(null));
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
         TitleLabel!.AdjustsFontSizeToFitWidth=true;
-        TitleLabel.MinimumScaleFactor=.3f;
-        WidthAnchor.ConstraintEqualTo(52).Active=true;
+        TitleLabel.MinimumScaleFactor=.35f;
+        WidthAnchor.ConstraintEqualTo(56).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
     }
     public override void AccessibilityIncrement()=>Adjust?.Invoke(true);
@@ -38,7 +44,7 @@ sealed class ReadingTable : UITableView
 
 partial class Reader
 {
-    readonly AdjustableButton playButton=new(),distanceButton=new();
+    readonly AdjustableButton playButton=new(primary:true),distanceButton=new();
     readonly UIBarButtonItem distance;
     static readonly string[] Choices=["15 秒","30 秒","60 秒","按句子","按段落","按章节","按书签"];
     static readonly string[] Short=["15秒","30秒","60秒","句子","段落","章节","书签"];
@@ -99,13 +105,17 @@ partial class Reader
         });
         if(ownsSession) RemoteDistance();
     }
+    // iOS Lock Screen and Control Center treat skip-interval and next/previous track as mutually exclusive.
     void RemoteDistance()
     {
         var remote=MPRemoteCommandCenter.Shared;
+        bool timed=Unit.Seconds()>0;
         foreach(var command in new[]{remote.SkipForwardCommand,remote.SkipBackwardCommand}) {
-            command.Enabled=Unit.Seconds()>0;
-            if(command.Enabled) command.PreferredIntervals=[Unit.Seconds()];
+            command.Enabled=timed;
+            if(timed) command.PreferredIntervals=[Unit.Seconds()];
         }
+        remote.NextTrackCommand.Enabled=!timed;
+        remote.PreviousTrackCommand.Enabled=!timed;
     }
     void Track(Foundation.NSRange range,AVFoundation.AVSpeechUtterance u)
     {
@@ -129,10 +139,7 @@ partial class Reader
         var unit=Unit;
         var from=new Cursor(chapter,row,offset);
         bool playing=current!=null;
-        if(playing) {
-            needsRestart=true;
-            synth?.StopSpeaking(AVFoundation.AVSpeechBoundary.Immediate);
-        }
+        bool moved=false,chapterChanged=false;
         try {
             async Task<string[]> Load(int c) {
                 await LoadSection(c,task.Token);
@@ -146,8 +153,14 @@ partial class Reader
             }
             await Load(to.Chapter);
             if(!active || task.IsCancellationRequested) return;
+            if(playing) {
+                needsRestart=true;
+                synth?.StopSpeaking(AVFoundation.AVSpeechBoundary.Immediate);
+            }
+            chapterChanged=to.Chapter!=from.Chapter;
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
+            moved=true;
             // Keep VoiceOver on the adjustable control for successive jumps.
             Reveal(false);
             Haptic();
@@ -157,7 +170,8 @@ partial class Reader
             else if(active) UI.Say("跳转已超时");
         } finally {
             loading=null;
-            if(playing && current!=null && !paused && active) Speak(row,startAt:offset);
+            if(moved && playing && current!=null && !paused && active)
+                Speak(row,announceChapter:chapterChanged,startAt:offset);
         }
     }
 }

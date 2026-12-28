@@ -146,9 +146,13 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
             int comma=delimiter.Index;
             using var doc=JsonDocument.Parse(raw[(comma+1)..]);
             var options=doc.RootElement;
-            foreach(var prop in options.EnumerateObject())
-                if(prop.Name is not ("method" or "body" or "charset"))
-                    throw new InvalidDataException("尚不支持此搜索参数："+prop.Name);
+            foreach(var prop in options.EnumerateObject()) {
+                if(prop.Name is "method" or "body" or "charset") continue;
+                if(prop.Name=="webView" && prop.Value.ValueKind==JsonValueKind.False) continue;
+                if(prop.Name=="headers" && ((prop.Value.ValueKind==JsonValueKind.Object && !prop.Value.EnumerateObject().Any()) ||
+                    (prop.Value.ValueKind==JsonValueKind.String && prop.Value.GetString()?.Trim() is "" or "{}"))) continue;
+                throw new InvalidDataException("尚不支持此搜索参数："+prop.Name);
+            }
             string Value(string key)=>options.TryGetProperty(key,out var node)?node.ToString().Trim():"";
             int codepage=Value("charset").ToLowerInvariant() switch {
                 "" or "utf-8" or "utf8"=>65001,"gb2312" or "gbk"=>936,"gb18030"=>54936,

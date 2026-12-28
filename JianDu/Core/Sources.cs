@@ -150,7 +150,11 @@ public record SourcePackage(Source[] Items,string[] Errors,int Duplicates)
                 buffer.Write(chunk,0,size);
             }
             try {
-                return await Task.Run(()=>Inspect(Encoding.UTF8.GetString(buffer.GetBuffer(),0,(int)buffer.Length)),ct).ConfigureAwait(false);
+                byte[] raw=buffer.ToArray();
+                string decoded;
+                try {decoded=new UTF8Encoding(false,true).GetString(raw);}
+                catch(DecoderFallbackException) {decoded=Encoding.GetEncoding(54936).GetString(raw);}
+                return await Task.Run(()=>Inspect(decoded),ct).ConfigureAwait(false);
             } catch(JsonException) { throw new InvalidDataException("链接未返回有效的书源 JSON，请使用文件直链。"); }
         }
         throw new InvalidDataException("书源链接重定向次数过多。");
