@@ -18,7 +18,16 @@ static class UI
         table.ContentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentBehavior.Always;
     }
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
-    public static void Say(string text) => UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
+#if READBOX_PREVIEW
+    internal static Action<string>? ObserveAnnouncement;
+#endif
+    public static void Say(string text)
+    {
+#if READBOX_PREVIEW
+        ObserveAnnouncement?.Invoke(text);
+#endif
+        UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
+    }
     public static void Haptic()
     {
         if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;

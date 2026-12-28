@@ -174,6 +174,17 @@ public sealed class Library : IDisposable
     public void SaveSources(IEnumerable<Source> sources) => Atomic(()=> {
         foreach (var src in sources) Run("INSERT OR REPLACE INTO sources VALUES(@p0,@p1)",src.Url,src.Json);
     });
+    public int RemoveInvalidSources(IEnumerable<SourceCheck> checks)
+    {
+        int removed=0;
+        Atomic(()=>{
+            foreach(var item in checks.Where(x=>x.Status==SourceStatus.Invalid && x.Source.Enabled)) {
+                using var delete=Command("DELETE FROM sources WHERE url=@p0 AND json=@p1",item.Source.Url,item.Source.Json);
+                removed+=delete.ExecuteNonQuery();
+            }
+        });
+        return removed;
+    }
     public void RemoveSource(string url) => Run("DELETE FROM sources WHERE url=@p0",url);
     public Snapshot Export() => new(1,Shelf().Select(x=>new Progress(x.Id,x.At,Marks(x.Id).ToArray())).ToArray());
     public void Apply(Snapshot snapshot)

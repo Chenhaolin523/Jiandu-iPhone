@@ -408,12 +408,34 @@ static class RegressionChecks
             ? new(HttpStatusCode.OK){Content=new StringContent("<html>首页</html>")}
             : new(HttpStatusCode.NotFound)))) {
             var checkedAll=await new Online(checkClient).CheckAll([okSource,deadSource,httpSource,pausedSource],default);
-            check(checkedAll.Length==4 &&
-                checkedAll[0].Valid && !checkedAll[0].SkippedDisabled &&
-                !checkedAll[1].Valid && !checkedAll[1].SkippedDisabled && checkedAll[1].Reason=="HTTP 404" &&
-                !checkedAll[2].Valid && !checkedAll[2].SkippedDisabled &&
-                !checkedAll[3].Valid && checkedAll[3].SkippedDisabled,
-                "批量检查所有书源可用性并区分有效、无效与已停用源");
+            check(checkedAll.Select(x=>x.Status).SequenceEqual([SourceStatus.Reachable,SourceStatus.Invalid,
+                SourceStatus.Review,SourceStatus.Disabled]),"批量检测区分入口可访问、无效、待复查、停用");
+            library.SaveSources([okSource,deadSource,httpSource]);
+            library.SaveSources([deadSource.Toggle()]);
+            check(library.RemoveInvalidSources(checkedAll)==0,"检测后被修改或停用的书源必须保留");
+            library.SaveSources([deadSource]);
+            check(library.RemoveInvalidSources(checkedAll)==1 && library.Sources().Count==2,
+                "只批量清理无效且仍与检查结果一致的书源");
+        }
+        foreach(var code in new[]{HttpStatusCode.Forbidden,HttpStatusCode.TooManyRequests,HttpStatusCode.BadGateway}) {
+            using var transient=new HttpClient(new Fake((req,ct)=>new(code)));
+            var results=await new Online(transient).CheckAll([okSource],default);
+            check(results.Single().Status==SourceStatus.Review,$"HTTP {(int)code} 留待复查");
+        }
+        using(var unavailable=new HttpClient(new Fake((req,ct)=>throw new HttpRequestException()))) {
+            check((await new Online(unavailable).CheckAll([okSource],default)).Single().Status==SourceStatus.Review,
+                "网络不通不能清理书源");
+        }
+        foreach(bool homepage in new[]{true,false}) {
+            using var mixed=new HttpClient(new Fake((req,ct)=>(req.RequestUri!.AbsolutePath=="/")==homepage
+                ?new(HttpStatusCode.OK){Content=new StringContent("有内容")}:new(HttpStatusCode.NotFound)));
+            var result=(await new Online(mixed).CheckAll([okSource],default)).Single();
+            check(result.Status==(homepage?SourceStatus.Review:SourceStatus.Reachable),"首页和搜索入口仅一个返回 404 时保留书源");
+        }
+        using(var cancel=new CancellationTokenSource()) {
+            cancel.Cancel();
+            try {await new Online(real).CheckAll([okSource],cancel.Token); throw new Exception("Expected cancellation");}
+            catch(OperationCanceledException) {check(true,"取消检测不返回不完整的清理名单");}
         }
     }
 }

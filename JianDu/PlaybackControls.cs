@@ -65,8 +65,8 @@ partial class Reader
         playButton.LargeContentTitle=title;
     }
     void ClearPlayValue()=>playButton.AccessibilityValue=null;
-    // Toggle an unspoken zero-width value synchronously during adjustable swipes so VoiceOver
-    // registers a change (suppressing the boundary "bonk" sound) without announcing anything.
+    // VoiceOver may signal an unchanged adjustable value as a boundary.
+    // Keep this best-effort acknowledgement local to the rotor.
     void AcknowledgePlayAdjust()
     {
         playButton.AccessibilityValue=playButton.AccessibilityValue=="\u200B"?"\u200B\u200B":"\u200B";
@@ -75,7 +75,11 @@ partial class Reader
     {
         SetPlayTitle("播放");
         ClearPlayValue();
-        playButton.Adjust=Seek;
+        playButton.Adjust=forward=>{
+            if(!active || loading!=null || interrupted) return;
+            AcknowledgePlayAdjust();
+            Seek(forward);
+        };
         playButton.MagicTap=PerformMagicTap;
         playButton.TouchUpInside+=(_,_)=>Toggle();
         playButton.AccessibilityIdentifier="reader.speech";
@@ -144,7 +148,6 @@ partial class Reader
     async void Seek(bool forward)
     {
         if(!active || loading!=null || interrupted) return;
-        AcknowledgePlayAdjust();
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         var unit=Unit;
@@ -186,8 +189,10 @@ partial class Reader
             if(!playing || paused) {
                 string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
                 string spoken=string.IsNullOrWhiteSpace(sentence)?Lines[row]:sentence;
-                if(chapterChanged) spoken=book.Chapters[chapter].Title+"。"+spoken;
-                BeginInvokeOnMainThread(()=>UI.Say(spoken));
+                var position=new Cursor(chapter,row,offset);
+                BeginInvokeOnMainThread(()=>{
+                    if(active && (!speaking || paused) && new Cursor(chapter,row,offset)==position) UI.Say(spoken);
+                });
             }
         } catch(Exception ex) {
             if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);

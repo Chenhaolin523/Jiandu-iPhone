@@ -74,6 +74,7 @@ static class Preview
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
             Report("speech-start",string.Join("\n",report));
             await reader.VerifySpeechQueue(progress=>Report("speech-progress",progress));
+            report.Add("No app announcement during playback seek, one sentence on paused chapter jump OK");
             report.Add("Six sample paragraphs across two chapters, stale callbacks after seek and pause OK");
             Report("speech-done",string.Join("\n",report));
             var prefs=Screens.Preferences();
@@ -229,7 +230,9 @@ partial class Reader
         Start(0);
         long staleSession=speechSession;
         var stale=current??throw new Exception("Empty first queue");
-        Seek(true);
+        var announcements=new List<string>();
+        UI.ObserveAnnouncement=announcements.Add;
+        playButton.AccessibilityIncrement();
         if(row!=1 || speechSession==staleSession || current==null || current==stale)
             throw new Exception("Seek did not replace speech queue");
         OnSpeechStarted(staleSession,stale);
@@ -241,6 +244,17 @@ partial class Reader
         long prior=speechSession;
         Pause();
         OnSpeechFinished(prior,beforePause);
+        await Task.Delay(100);
+        if(announcements.Count!=0) throw new Exception("Playing seek issued announcement");
+        SetDistance((int)Jump.Chapter);
+        playButton.AccessibilityIncrement();
+        await Task.Delay(150);
+        if(!paused || chapter!=1 || row!=0 || announcements.Count!=1 ||
+            announcements[0]!=ReadingNavigation.SentenceAt(book.Chapters[1].Paragraphs[0],0))
+            throw new Exception("Paused seek should announce only the destination sentence");
+        UI.ObserveAnnouncement=null;
+        SetDistance((int)Jump.Paragraph);
+        playButton.AccessibilityIncrement();
         Resume();
         if(!speaking || paused || row!=1 || current==beforePause) throw new Exception("Pause resumed stale queue");
         Stop();

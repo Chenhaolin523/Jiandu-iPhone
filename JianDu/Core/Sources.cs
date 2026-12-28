@@ -81,6 +81,13 @@ public record Source(string Url,string Name,string Group,string Json,JsonElement
         return Parse(Encoding.UTF8.GetString(buffer.ToArray())).Single();
     }
     public bool ExploreEnabled=>!new[]{"false","0"}.Contains(Rule("enabledExplore"),StringComparer.OrdinalIgnoreCase);
+    public string? MissingRules {
+        get {
+            if(Rule("searchUrl")=="" && (!ExploreEnabled || Rule("exploreUrl")=="")) return "缺少搜索和发现入口";
+            if(Rule("ruleToc","chapterList")==""||Rule("ruleContent","content")=="") return "缺少目录或正文规则";
+            return null;
+        }
+    }
     public string? Block {
         get {
             if(!Enabled) return "已停用";
@@ -88,8 +95,7 @@ public record Source(string Url,string Name,string Group,string Json,JsonElement
                 return "非文字书源";
             if(!Uri.TryCreate(Url,UriKind.Absolute,out var site)||site.Scheme!="https"||site.UserInfo!="")
                 return "不是可请求的 HTTPS 网址";
-            if(Rule("searchUrl")=="" && (!ExploreEnabled || Rule("exploreUrl")=="")) return "缺少搜索和发现入口";
-            if(Rule("ruleToc","chapterList")==""||Rule("ruleContent","content")=="") return "缺少目录或正文规则";
+            if(MissingRules is string missing) return missing;
             foreach(var required in new[]{Rule("ruleToc","chapterList"),Rule("ruleContent","content")}) {
                 var part=required.TrimStart('-','+');
                 if(part.StartsWith("@xpath:",StringComparison.OrdinalIgnoreCase)||part.StartsWith("//")) return "主规则依赖 XPath";
