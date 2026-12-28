@@ -2,17 +2,17 @@ name: ReadBox TestFlight
 on:
   workflow_dispatch:
     inputs:
-      sign_only:
-        description: "Return a signed IPA for local App Store Connect upload"
-        type: boolean
-        default: false
+      recipient:
+        description: "Local recipient public key (base64 DER RSA-3072 SubjectPublicKeyInfo)"
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   testflight:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     concurrency:
       group: readbox-testflight
       cancel-in-progress: false
@@ -27,11 +27,10 @@ jobs:
         shell: bash
         env:
           SIGNING_READY: ${{ secrets.APPLE_DIST_P12_BASE64 != '' && secrets.APPLE_DIST_P12_PASSWORD != '' && secrets.APPLE_PROVISION_BASE64 != '' }}
-          UPLOAD_READY: ${{ inputs.sign_only || secrets.APPSTORE_KEY_ID != '' && secrets.APPSTORE_ISSUER_ID != '' && secrets.APPSTORE_API_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-          if [[ "$SIGNING_READY" != true || "$UPLOAD_READY" != true ]]; then
-            echo "::error::Missing distribution certificate, profile or App Store Connect credentials."
+          if [[ "$SIGNING_READY" != true ]]; then
+            echo "::error::Missing distribution certificate or provisioning profile."
             exit 1
           fi
 
@@ -80,7 +79,7 @@ jobs:
             security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH" -A || true
           fi
           security import "$P12_PATH" -P "$APPLE_DIST_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
           security default-keychain -d user -s "$KEYCHAIN_PATH"
 
@@ -106,6 +105,7 @@ jobs:
               sys.exit("Provisioning profile expired.")
           PY
           PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+          echo "::add-mask::$PROFILE_UUID"
           echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -147,44 +147,50 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist" | grep -E '^iphoneos27\.'
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist"
 
-      - name: Return signed IPA to the private repository
-        if: inputs.sign_only
-        uses: actions/upload-artifact@v7
-        with:
-          name: ReadBox-signed
-          path: ${{ env.IPA_PATH }}
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-
-      - name: Upload signed IPA to TestFlight
-        if: ${{ !inputs.sign_only }}
+      - name: Encrypt signed IPA for local upload
         shell: bash
         env:
-          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
-          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
-          APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          RECIPIENT: ${{ inputs.recipient }}
         run: |
           set -euo pipefail
           umask 077
-          mkdir -p "$HOME/.appstoreconnect/private_keys"
-          KEY_FILE="$HOME/.appstoreconnect/private_keys/AuthKey_${APPSTORE_KEY_ID}.p8"
-          printf '%s\n' "$APPSTORE_API_PRIVATE_KEY" > "$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          echo "KEY_FILE=$KEY_FILE" >> "$GITHUB_ENV"
+          dotnet new console --no-restore -o "$RUNNER_TEMP/Seal"
+          cat > "$RUNNER_TEMP/Seal/Program.cs" <<'CS'
+          using System.Security.Cryptography;
+          using var recipient = RSA.Create();
+          recipient.ImportSubjectPublicKeyInfo(Convert.FromBase64String(Environment.GetEnvironmentVariable("RECIPIENT")!), out _);
+          if (recipient.KeySize != 3072) throw new InvalidDataException("Expected RSA-3072 recipient");
+          var key = RandomNumberGenerator.GetBytes(32);
+          var nonce = RandomNumberGenerator.GetBytes(12);
+          var tag = new byte[16];
+          var ipa = File.ReadAllBytes(args[0]);
+          var ciphertext = new byte[ipa.Length];
+          using var aes = new AesGcm(key, tag.Length);
+          aes.Encrypt(nonce, ipa, ciphertext, tag);
+          using var output = File.Create(args[1]);
+          output.Write(recipient.Encrypt(key, RSAEncryptionPadding.OaepSHA256));
+          output.Write(nonce);
+          output.Write(tag);
+          output.Write(ciphertext);
+          Console.WriteLine("Signed IPA SHA256 " + Convert.ToHexString(SHA256.HashData(ipa)));
+          CS
+          dotnet run --project "$RUNNER_TEMP/Seal" -- "$IPA_PATH" "$RUNNER_TEMP/ReadBox.ipa.enc"
 
-          xcrun altool --upload-app \
-            -f "$IPA_PATH" \
-            -t ios \
-            --apiKey "$APPSTORE_KEY_ID" \
-            --apiIssuer "$APPSTORE_ISSUER_ID"
+      - name: Return encrypted IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: ReadBox-encrypted
+          path: ${{ runner.temp }}/ReadBox.ipa.enc
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Clean up signing files
         if: always()
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist"
-          if [[ -n "${KEY_FILE:-}" ]]; then rm -f "$KEY_FILE"; fi
+          rm -f "$RUNNER_TEMP/ReadBox.ipa.enc"
           if [[ -n "${PROFILE_UUID:-}" ]]; then
             rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
             rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
