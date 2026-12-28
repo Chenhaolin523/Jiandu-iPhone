@@ -5,6 +5,10 @@ permissions:
   contents: read
 jobs:
   preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [compact, regular, wide]
     runs-on: xcode-27
     timeout-minutes: 22
     steps:
@@ -25,10 +29,10 @@ jobs:
           dotnet workload install ios --version 10.0.405.1
           dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-arm64 -c Release -p:LayoutReview=true
       - name: Verify native layouts
-        run: python3 Checks/layout.py
+        run: python3 Checks/layout.py ${{ matrix.device }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: iPhone-layouts
+          name: iPhone-layouts-${{ matrix.device }}
           path: review/
           retention-days: 3

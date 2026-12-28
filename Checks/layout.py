@@ -1,9 +1,13 @@
 """Exercise the app with the built-in fixture in disposable iOS simulators."""
-import json, pathlib, subprocess, time, plistlib
+import argparse, json, subprocess, time, plistlib
 from pathlib import Path
 
 def sim(*args, timeout=100):
     return subprocess.check_output(["xcrun","simctl",*args],text=True,timeout=timeout).strip()
+
+parser=argparse.ArgumentParser()
+parser.add_argument("device",nargs="?",choices=["compact","regular","wide"])
+device=parser.parse_args().device
 
 out=Path("review")
 out.mkdir(exist_ok=True)
@@ -21,6 +25,7 @@ for preferred,size,mode in [
     (["iPhone SE (3rd generation)","iPhone 13 mini","iPhone 16e","iPhone 17e"],"accessibility-extra-extra-extra-large","compact"),
     (["iPhone 16","iPhone 17","iPhone 18","iPhone 15"],"large","regular"),
     (["iPhone 17 Pro Max","iPhone 18 Pro Max","iPhone 16 Pro Max","iPhone 15 Pro Max"],"accessibility-extra-large","wide")]:
+    if device and mode!=device: continue
     name=next(n for n in preferred if n in types)
     udid=sim("create","Review-"+mode,types[name],ios["identifier"])
     try:
