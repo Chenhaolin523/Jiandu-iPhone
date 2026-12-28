@@ -32,15 +32,16 @@ for preferred,size,mode in [
         sim("install",udid,str(app))
         folder=Path(sim("get_app_container",udid,bundle,"data"))/"Documents"
         print(sim("launch",udid,bundle,"--layout-review","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"),flush=True)
-        for page in ["shelf","reader","settings","sources","landscape","done"]:
+        for page in ["shelf","reader","speech-start","speech-done","settings","sources","landscape","done"]:
             start=time.time()
             while not (folder/(page+".txt")).exists():
                 if (folder/"error.txt").exists():
                     raise RuntimeError((folder/"error.txt").read_text())
-                if time.time()-start>32:
-                    raise TimeoutError(page)
+                if time.time()-start>(85 if page=="speech-done" else 32):
+                    progress=folder/"speech-progress.txt"
+                    raise TimeoutError(f"{page}: {progress.read_text() if progress.exists() else 'no speech progress'}")
                 time.sleep(.15)
-            if page!="done":
+            if page not in ("done","speech-start","speech-done"):
                 (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 5:
             raise RuntimeError("Duplicate screen captures")

@@ -71,8 +71,10 @@ static class Preview
             report.Add("Magic Tap responder-chain start/pause/resume controls OK");
             reader.VerifyInterruptions();
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
-            await reader.VerifySpeechQueue();
+            Report("speech-start",string.Join("\n",report));
+            await reader.VerifySpeechQueue(progress=>Report("speech-progress",progress));
             report.Add("Six sample paragraphs across two chapters, stale callbacks after seek and pause OK");
+            Report("speech-done",string.Join("\n",report));
             var prefs=Screens.Preferences();
             nav.PushViewController(prefs,false);
             await Verify("settings");
@@ -199,8 +201,9 @@ partial class Reader
         if(chapter!=900 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Next chapter position");
     }
     List<(int Chapter,int Row)>? spokenRows;
-    internal async Task VerifySpeechQueue()
+    internal async Task VerifySpeechQueue(Action<string> progress)
     {
+        progress("Seek and stale callback isolation");
         Change(0,0);
         SetDistance((int)Jump.Paragraph);
         Start(0);
@@ -228,7 +231,15 @@ partial class Reader
             State.Prefs.SetInt(100,"speechPercent");
             spokenRows=[];
             Start(0);
-            for(int i=0;i<400 && speaking;i++) await Task.Delay(50);
+            var start=Environment.TickCount64;
+            int previous=-1;
+            while(speaking && Environment.TickCount64-start<60000) {
+                if(previous!=spokenRows.Count) {
+                    previous=spokenRows.Count;
+                    progress($"Started {string.Join(",",spokenRows)} at {Environment.TickCount64-start} ms");
+                }
+                await Task.Delay(100);
+            }
             var expected=book.Chapters.SelectMany((part,c)=>part.Paragraphs.Select((_,r)=>(c,r)));
             if(speaking || !spokenRows.SequenceEqual(expected) || chapter!=1 || row!=2)
                 throw new Exception($"Speech callbacks {string.Join(",",spokenRows)}, active={speaking}, current={chapter}/{row}, queued={queue.Count}");
