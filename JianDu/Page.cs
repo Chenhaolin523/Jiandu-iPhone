@@ -85,7 +85,8 @@ static class UI
 
 class Page : UITableViewController
 {
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading);
+    public record Option(string Label,Action Run,bool Destructive=false);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,bool Heading,Option[]? Options=null);
     readonly List<Item> items=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
@@ -99,8 +100,8 @@ class Page : UITableViewController
         build=contents;
         NavigationItem.BackButtonTitle="返回";
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false)
-        => items.Add(new(name,run,detail,cover,selected,false));
+    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null)
+        => items.Add(new(name,run,detail,cover,selected,false,options));
     public void Header(string name) => items.Add(new(name,null,null,null,false,true));
     public override void ViewWillAppear(bool animated)
     {
@@ -161,7 +162,23 @@ class Page : UITableViewController
         cell.AccessibilityValue=item.Detail;
         cell.AccessibilityTraits=(item.Heading ? UIAccessibilityTrait.Header : item.Run == null ?
             UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button) | (item.Selected?UIAccessibilityTrait.Selected:0);
+        cell.AccessibilityCustomActions=item.Options?.Select(action=>new UIAccessibilityCustomAction(action.Label,
+            (UIAccessibilityCustomActionHandler)(_=>{Execute(action);return true;}))).ToArray();
         return cell;
+    }
+    void Execute(Option option)
+    {
+        if(NavigationController?.TopViewController!=this || PresentedViewController!=null || busy!=null) return;
+        try {option.Run();} catch(Exception ex) {this.Notice("操作未完成",ex.Message);}
+    }
+    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CoreGraphics.CGPoint point)
+    {
+        if(path.Row>=items.Count || items[path.Row].Options is not {} actions) return null;
+        return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create(actions.Select(option=>{
+            var action=UIAction.Create(option.Label,null,null,_=>BeginInvokeOnMainThread(()=>Execute(option)));
+            if(option.Destructive) action.Attributes=UIMenuElementAttributes.Destructive;
+            return action;
+        }).ToArray()));
     }
     public override void RowSelected(UITableView table,NSIndexPath path)
     {

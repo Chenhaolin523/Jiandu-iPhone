@@ -130,6 +130,31 @@ public record Source(string Url,string Name,string Group,string Json,JsonElement
 public record SourcePackage(Source[] Items,string[] Errors,int Duplicates)
 {
     const int Limit=16*1024*1024;
+    public static async Task<SourcePackage> Download(HttpClient client,string link,CancellationToken ct)
+    {
+        Uri uri=Transport.Https(link.Trim());
+        for(int hop=0;hop<=5;hop++) {
+            using var response=await client.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+            if((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location is {} location) {
+                uri=Transport.Https(new Uri(uri,location).AbsoluteUri);
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+            if(response.Content.Headers.ContentLength>Limit) throw new InvalidDataException("书源文件超过 16 MB。");
+            await using var stream=await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var buffer=new MemoryStream();
+            var chunk=new byte[32768];
+            int size;
+            while((size=await stream.ReadAsync(chunk,ct).ConfigureAwait(false))>0) {
+                if(buffer.Length+size>Limit) throw new InvalidDataException("书源文件超过 16 MB。");
+                buffer.Write(chunk,0,size);
+            }
+            try {
+                return await Task.Run(()=>Inspect(Encoding.UTF8.GetString(buffer.GetBuffer(),0,(int)buffer.Length)),ct).ConfigureAwait(false);
+            } catch(JsonException) { throw new InvalidDataException("链接未返回有效的书源 JSON，请使用文件直链。"); }
+        }
+        throw new InvalidDataException("书源链接重定向次数过多。");
+    }
     public static SourcePackage Read(string path)
     {
         if(!path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)) {

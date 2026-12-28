@@ -47,8 +47,33 @@ public static class Import
         return Txt(id, name, text);
     }
 
+    static readonly Regex Heading=new(
+        @"^(?:[━—*#=\s【\[（(「《『〔〖·]*)(?:(?:(?:正文|番外篇?|外传|序卷|终卷)\s*)?(?:第\s*|(?=\d)|(?=[零〇一二三四五六七八九十百千万两]+[卷章节節回部篇幕集话話场折](?:$|[\s：:、】）])))[零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟\d]+\s*[卷章节節回部篇幕集话話场折](?!(?:课|车|事|的|时|是|了|中|后|前|上|下)[，。！？])|(?:卷|章|回|篇|部|番外)\s*[零〇一二三四五六七八九十百千万两\d]+|(?:chapter|part|volume|book|vol\.?|ch\.?)\s*(?:\d+|[ivxlcdm]+)\b|(?:序章|序言|前言|前传|尾声|尾聲|楔子|引子|后记|後記|终章|終章|大结局|番外篇?|外传|完本感言|内容简介|作者序)(?:$|[\s：:、.（【】）》\d一二三四五六七八九十])|[\d一二三四五六七八九十百千]{1,6}(?:[、．:：)）】\]》]|[.](?!\d)|\s+)\s*[^\s，。！？；]{1,40}$|\d{1,5}[】）\]]?$)",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    public static bool IsHeading(string text)
+    {
+        if(text.Length is 0 or >95 || text.EndsWith('。') || text.EndsWith("。”")) return false;
+        return Heading.IsMatch(text);
+    }
+    // Some exports mix a consecutive outer index with repeated, unrelated numbering in the text.
+    static readonly Regex ExportHeading=new(@"^【(\d{1,6})\s+第\s*\1\s*章】$",
+        RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    static bool HasExportIndex(string text)
+    {
+        if(!text.Contains('【')) return false;
+        using var input=new StringReader(text);
+        int expected=1;
+        while(input.ReadLine() is string raw) {
+            var line=raw.Trim();
+            if(line.Length>30 || !line.StartsWith('【')) continue;
+            var match=ExportHeading.Match(line);
+            if(match.Success && (!int.TryParse(match.Groups[1].Value,out int n) || n!=expected++)) return false;
+        }
+        return expected>3;
+    }
     public static Book Txt(string id, string name, string text)
     {
+        bool outer=HasExportIndex(text);
         var chapters = new List<Chapter>();
         var lines = new List<string>();
         string title = "正文";
@@ -61,8 +86,7 @@ public static class Import
         while (input.ReadLine() is string raw) {
             var line = raw.Trim();
             if (line.Length == 0) continue;
-            if (line.Length <= 75 && Regex.IsMatch(line,
-                @"^(?:[【\[（(「《]?\s*(?:第[零〇一二三四五六七八九十百千万两\d]+[卷章节回部篇]|Chapter\s+\d+\b|序章|尾声|楔子)|\d{3,5}(?:[、.．]\s*|\s+)\S.{0,32}$)", RegexOptions.IgnoreCase)) {
+            if (outer ? line.Length<=30 && ExportHeading.IsMatch(line) : IsHeading(line)) {
                 Save();
                 title = line;
             } else lines.AddRange(SplitLong(line));
@@ -86,7 +110,8 @@ public static class Import
         if (start < line.Length) yield return line[start..];
     }
 
-    public static string[] Body(IElement root)
+    public static string[] Body(IElement root)=>Extract(root,null);
+    static string[] Extract(IElement root,Action<IElement,StringBuilder>? boundary)
     {
         var output = new StringBuilder();
         void Walk(INode node, int depth)
@@ -95,16 +120,18 @@ public static class Import
             if (node is IText t) { output.Append(t.Data); return; }
             var tag = (node as IElement)?.LocalName;
             if (tag is "script" or "style" or "noscript" or "nav" or "template") return;
+            if(node is IElement element) boundary?.Invoke(element,output);
             if (tag == "img" && node is IElement img) output.Append(img.GetAttribute("alt"));
-            bool block = tag is "br" or "p" or "div" or "section" or "li" or "blockquote" or "h1" or "h2" or "h3";
+            bool block = tag is "h4" or "h5" or "h6" or "br" or "p" or "div" or "section" or "li" or "blockquote" or "h1" or "h2" or "h3";
             if (block) output.Append('\n');
             foreach (var child in node.ChildNodes) Walk(child, depth + 1);
             if (block) output.Append('\n');
         }
         Walk(root, 0);
-        return output.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .SelectMany(SplitLong).ToArray();
+        return Paragraphs(output);
     }
+    static string[] Paragraphs(StringBuilder output)=>output.ToString()
+        .Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries).SelectMany(SplitLong).ToArray();
 
     static Book Epub(Stream stream, string id, string name)
     {
@@ -149,7 +176,7 @@ public static class Import
             return Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
         }
         string Meta(string key) => doc.Descendants().FirstOrDefault(x => x.Name.LocalName == key)?.Value.Trim() ?? "";
-        var titles=new Dictionary<string,string>();
+        var titles=new Dictionary<string,Dictionary<string,string>>(StringComparer.Ordinal);
         var navigation=items.Values.Where(x=>((string?)x.Attribute("properties"))?.Split(' ').Contains("nav")==true ||
             (string?)x.Attribute("media-type")=="application/x-dtbncx+xml")
             .OrderByDescending(x=>x.Attribute("properties")!=null).Take(2);
@@ -158,8 +185,13 @@ public static class Import
                 string file=Resolve(toc);
                 var xml=Xml(file);
                 void Add(string? href,string? label) {
-                    if(!string.IsNullOrWhiteSpace(href) && !string.IsNullOrWhiteSpace(label) &&
-                        Uri.TryCreate(href,UriKind.Relative,out _)) titles.TryAdd(Relative(file,href),label.Trim());
+                    if(string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(label) ||
+                        !Uri.TryCreate(href,UriKind.Relative,out _)) return;
+                    var target=Relative(file,href);
+                    var parts=href.Split('#',2);
+                    var anchor=parts.Length==2?Uri.UnescapeDataString(parts[1]):"";
+                    if(!titles.TryGetValue(target,out var map)) titles[target]=map=new(StringComparer.Ordinal);
+                    map.TryAdd(anchor,label.Trim());
                 }
                 var menu=xml.Descendants().FirstOrDefault(x=>x.Name.LocalName=="nav" &&
                     x.Attributes().Any(a=>a.Name.LocalName=="type" && a.Value.Split(' ').Contains("toc")))
@@ -181,10 +213,33 @@ public static class Import
             var file=Resolve(item);
             using var page = parser.ParseDocument(Encoding.UTF8.GetString(ReadEntry(file)));
             if (page.Body == null) continue;
-            string title=titles.GetValueOrDefault(file) ?? page.QuerySelector("h1,h2,h3")?.TextContent.Trim() ?? page.Title?.Trim() ?? "";
-            var body = Body(page.Body);
-            if (body.Length > 1 && body[0] == title) body = body[1..];
-            if (body.Length > 0) chapters.Add(new(title.Length > 0 ? title : $"第 {chapters.Count + 1} 节", body));
+            var labels=titles.GetValueOrDefault(file)??new();
+            string fallback=labels.GetValueOrDefault("")??page.QuerySelector("h1,h2,h3")?.TextContent.Trim()??page.Title?.Trim()??"";
+            var markers=new Dictionary<IElement,string>();
+            foreach(var e in page.Body.QuerySelectorAll("[id],a[name]")) {
+                string key=e.Id??e.GetAttribute("name")??"";
+                if(key!="" && labels.TryGetValue(key,out var nameAt)) markers.TryAdd(e,nameAt);
+            }
+            if(markers.Count<2) {
+                foreach(var e in page.Body.QuerySelectorAll("h1,h2,h3,h4,.chapter-title,.chapterTitle")) {
+                    string text=e.TextContent.Trim();
+                    if(text.Length is >0 and <=120 && (IsHeading(text) || (markers.Count==0 && labels.Count==0 && e.LocalName=="h1")))
+                        markers.TryAdd(e,text);
+                }
+            }
+            if(markers.Count==0 && labels.Count==1) fallback=labels.Values.First();
+            string title=fallback;
+            void Finish(string[] lines) {
+                if(lines.Length==0) return;
+                if(lines.Length>1 && lines[0]==title) lines=lines[1..];
+                chapters.Add(new(title.Length>0?title:$"第 {chapters.Count+1} 节",lines));
+            }
+            var tail=Extract(page.Body,(element,buffer)=>{
+                if(!markers.TryGetValue(element,out var label)) return;
+                if(buffer.Length>0) {Finish(Paragraphs(buffer));buffer.Clear();}
+                title=label;
+            });
+            Finish(tail);
         }
         if (chapters.Count == 0) throw new InvalidDataException("未找到可阅读的 EPUB 文字，请使用无加密的文字版。");
         byte[]? cover = null;

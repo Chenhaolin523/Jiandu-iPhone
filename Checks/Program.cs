@@ -4,6 +4,28 @@ using System.Text;
 using System.Text.Json;
 using ReadBox;
 
+if(args is ["--chapters",var fileToRead]) {
+    var imported=Import.Read(fileToRead);
+    int count=imported.Chapters.Count(c=>Import.IsHeading(c.Title));
+    Console.WriteLine($"Sections {imported.Chapters.Length}, numbered {count}, unique titles {imported.Chapters.DistinctBy(c=>c.Title).Count()}, empty {imported.Chapters.Count(c=>c.Paragraphs.Length==0)}");
+    if(fileToRead.EndsWith(".epub")) {
+        using var archive=ZipFile.OpenRead(fileToRead);
+        var nav=archive.Entries.FirstOrDefault(x=>x.Name=="nav.xhtml");
+        if(nav!=null) {
+            using var data=nav.Open();
+            var labels=System.Xml.Linq.XDocument.Load(data).Descendants().Where(x=>x.Name.LocalName=="a").Select(x=>x.Value.Trim()).ToArray();
+            Console.WriteLine($"Navigation labels {labels.Length}, in order {labels.SequenceEqual(imported.Chapters.TakeLast(labels.Length).Select(c=>c.Title))}");
+        }
+    } else Console.WriteLine("Consecutive export index: "+imported.Chapters.Select((c,i)=>c.Title==$"【{i+1} 第{i+1}章】").All(x=>x));
+    return;
+}
+if(args is ["--url",var link]) {
+    using var client=Transport.Client();
+    using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    var pack=await SourcePackage.Download(client,link,timeout.Token);
+    Console.WriteLine($"Imported {pack.Items.Length}, search candidates {pack.Items.Count(s=>s.Runnable && s.Rule("searchUrl")!="")}, invalid {pack.Errors.Length}");
+    return;
+}
 if (args is ["--inspect",var sourceFile]) {
     try {
         var pack=SourcePackage.Read(sourceFile);

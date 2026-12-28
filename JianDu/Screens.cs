@@ -40,7 +40,7 @@ static class Screens
     static async Task<Book> ImportBook(Func<Book> read,CancellationToken ct)
     {
         var book=await Task.Run(read,ct);
-        await Storage(db=>{db.Save(book);return true;},ct);
+        await Storage(db=>{db.ImportLocal(book);return true;},ct);
         return book;
     }
     static void OpenDetail(Page page,string id)=>page.Work("正在读取目录",async ct=>{
@@ -61,20 +61,43 @@ static class Screens
                 p.Refresh();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
             }),"TXT、EPUB");
-            p.Add("搜索图书",()=>SearchBox(p));
             var all=Db.Shelf();
-            p.Add("筛选书架",()=>p.Input("书名或作者","留空显示全部",filter,t=>{filter=t;p.Refresh();}),filter);
+            p.Add("搜索图书",()=>p.Input("搜索书架","输入书名或作者，留空显示全部",filter,t=>{
+                filter=t;group="";p.Refresh();
+                UI.Say($"找到 {all.Count(e=>e.Matches(filter))} 本书");
+            }),filter==""?"按书名或作者搜索书架":filter);
+            if(filter!="") p.Add("清除搜索",()=>{filter="";p.Refresh();});
             var groups=all.Select(x=>x.Group).Where(x=>x!="").Distinct().ToList();
             if (groups.Count>0 || group!="") p.Add("选择分组",()=>p.Push(new Page("分组",q=> {
                 foreach(var g in groups.Prepend("")) q.Add(g==""?"所有分组":g,()=>{group=g;q.Back();},selected:g==group);
             })),group==""?"所有分组":group);
             var entries=all.Where(x=>(group==""||x.Group==group) &&
-                (x.Title+x.Author).Contains(filter,StringComparison.OrdinalIgnoreCase)).ToArray();
+                x.Matches(filter)).ToArray();
             p.Header($"我的书籍，{entries.Length} 本");
             foreach (var e in entries) {
                 var desc=string.Join("，",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读，共 {e.Count} 章":
                     $"第 {Math.Min(e.Count,e.At.Chapter+1)} 章，共 {e.Count} 章，第 {e.At.Row+1} 段"}.Where(s=>s!=""));
-                p.Add(e.Title,()=>OpenDetail(p,e.Id),desc,e.Cover);
+                void Open(string target)=>p.Work("正在打开图书",async ct=>{
+                    var b=await Storage(db=>db.Open(e.Id,false),ct);
+                    int c=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
+                    if(target=="阅读") await EnsureChapter(b,c,ct);
+                    ct.ThrowIfCancellationRequested();
+                    if(p.NavigationController?.TopViewController!=p) return;
+                    void Choose(Page q,int section,int r)=>Read(q,b,section,r);
+                    p.Push(target switch {
+                        "目录"=>Contents(b,Choose),"书签"=>Marks(b,Choose),
+                        "详情"=>Detail(b),_=>new Reader(b,c,e.At.Row)
+                    });
+                });
+                var options=new List<Page.Option> {
+                    new("图书详情",()=>Open("详情")),new("目录",()=>Open("目录")),new("书签",()=>Open("书签")),
+                    new("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{Db.Group(e.Id,g);p.Refresh();}))
+                };
+                if(e.Source!="") options.Add(new("切换书源",()=>SearchBox(p,e.Title,e)));
+                options.Add(new("从书架移除",()=>p.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
+                    Db.Delete(e.Id);p.Refresh();UI.Say("已移除");
+                },true),true));
+                p.Add(e.Title,()=>Open("阅读"),desc+"，已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray());
             }
         });
     }
@@ -154,7 +177,10 @@ static class Screens
 
     public static int Option(string key,int count)=>Math.Clamp((int)Prefs.IntForKey(key),0,count-1);
     public static readonly int[] Minutes=[0,10,20,30,60];
-    public static readonly float[] Speeds=[AVSpeechUtterance.DefaultSpeechRate,.43f,.54f,.58f,.62f];
+    public static readonly float[] Speeds=[.30f,.37f,.43f,AVSpeechUtterance.DefaultSpeechRate,.56f,.62f,.71f,.80f,.90f,AVSpeechUtterance.MaximumSpeechRate];
+    static int SpeedIndex=>Prefs.IntForKey("speechPercent") is >0 and var value?
+        Math.Clamp((int)value/10-1,0,9):new[]{3,2,4,4,5}[Option("speed",5)];
+    public static float Rate=>Speeds[SpeedIndex];
     public static Page Preferences()=>new("阅读与听书",p=> {
         void Choice(string label,string key,string[] options) {
             int current=Option(key,options.Length);
@@ -168,7 +194,13 @@ static class Screens
         Choice("正文字号","font",["跟随系统","放大一级","放大两级"]);
         Choice("阅读背景","paper",["跟随系统","浅色","深色"]);
         Choice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
-        Choice("朗读速度","speed",["标准","较慢","稍快","较快","快"]);
+        p.Add("朗读速度",()=>p.Push(new Page("朗读速度",q=>{
+            for(int i=0;i<Speeds.Length;i++) {
+                int value=(i+1)*10;
+                q.Add(value+"%",()=>{Prefs.SetInt(value,"speechPercent");q.Back();},
+                    i==3?"系统默认":i==5?"原版最快":i==9?"系统上限":null,selected:i==SpeedIndex);
+            }
+        })),(SpeedIndex+1)*10+"%");
         var voices=AVSpeechSynthesisVoice.GetSpeechVoices()
             .Where(v=>v.Language.StartsWith("zh",StringComparison.OrdinalIgnoreCase) || v.Language.StartsWith("yue"))
             .OrderBy(v=>v.Language).ThenBy(v=>v.Name).ToArray();
@@ -226,9 +258,13 @@ static class Screens
         p.Add("同步会上传书籍标识、位置、时间和书签摘录。进度以较新的为准，书签取并集，已删除书签可能重新出现。不会上传书籍文件或书源。");
     });
 
-    public static Page Sources()=>new("书源管理",p=>{
-        p.Add("导入书源",()=>p.Pick(false,async (file,ct)=>{
-            var package=await Task.Run(()=>SourcePackage.Read(file),ct);
+    static void Link(Page p)=>p.Input("从链接导入书源","粘贴可信的 HTTPS 书源 JSON 直链","",url=>
+        p.Work("正在下载书源",async ct=>{
+            using var client=Transport.Client();
+            PreviewSources(p,await SourcePackage.Download(client,url,ct),ct);
+        }));
+    static void PreviewSources(Page p,SourcePackage package,CancellationToken ct)
+    {
             ct.ThrowIfCancellationRequested();
             var existing=Db.Sources().Select(x=>x.Url).ToHashSet();
             var fresh=package.Items.Where(x=>!existing.Contains(x.Url)).ToArray();
@@ -249,6 +285,11 @@ static class Screens
                 q.Header("规则检查");
                 foreach(var s in package.Items) q.Add(s.Name,null,(existing.Contains(s.Url)?"已有，":"新增，")+s.Report);
             }));
+    }
+    public static Page Sources()=>new("书源管理",p=>{
+        p.Add("从链接导入书源",()=>Link(p),"HTTPS 书源 JSON 直链");
+        p.Add("导入书源",()=>p.Pick(false,async (file,ct)=>{
+            PreviewSources(p,await Task.Run(()=>SourcePackage.Read(file),ct),ct);
         },sources:true),"支持阅读 JSON 或备份 ZIP。请只导入可信且获授权的书源。");
         p.Add("新建书源",()=>p.Push(new Editor(null)));
         var all=Db.Sources();
@@ -285,6 +326,7 @@ static class Screens
 
     public static Page Discover()=>new("发现",p=>{
         p.Add("多书源搜索",()=>SearchBox(p));
+        p.Add("从链接导入书源",()=>Link(p));
         p.Add("管理书源",()=>p.Push(Sources()));
         var sources=Db.Sources().Where(s=>s.Runnable).ToList();
         if (sources.Count==0) p.Add("暂无可用的文字书源，请在管理书源中查看原因。");
@@ -297,21 +339,29 @@ static class Screens
     });
     static void SearchBox(Page p,string term="",Entry? previous=null,Source? only=null)
     {
-        Source[] sources=only==null ? Db.Sources().Where(s=>s.Runnable && s.Rule("searchUrl")!="").ToArray():[only];
-        if (sources.Length==0) {p.Push(Sources());return;}
-        p.Input("搜索图书",$"将在 {sources.Length} 个书源中搜索",term,q=>{
+        Source[] all=only==null ? Db.Sources().ToArray():[only];
+        var sources=all.Where(s=>s.Runnable && s.Rule("searchUrl")!="").ToArray();
+        if(sources.Length==0) {
+            p.Ask("暂无可搜索的书源",all.Length==0?"请先导入书源。":"请检查启用状态、HTTPS 地址和搜索规则。","从链接导入",()=>Link(p));return;
+        }
+        p.Input(only?.Name??"多书源搜索",$"联网搜索 {sources.Length} 个书源，跳过 {all.Length-sources.Length} 个已停用或规则不兼容的书源",term,q=>{
             if(q!="") Find(p,sources,q,null,previous);
         });
     }
     static void Find(Page p,Source[] sources,string q,string? category,Entry? previous)
     {
         p.Work("正在查找图书",async ct=>{
-            using var gate=new SemaphoreSlim(4);
+            using var gate=new SemaphoreSlim(6);
+            using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(TimeSpan.FromSeconds(75));
             var responses=await Task.WhenAll(sources.Select(async s=>{
-                await gate.WaitAsync(ct);
-                try { return (Hits:await Web.Search(s,q,ct,category),Error:""); }
-                catch(Exception ex) when(ex is not OperationCanceledException){return (Hits:Array.Empty<Result>(),Error:s.Name+"，"+ex.Message);}
-                finally {gate.Release();}
+                try {
+                    await gate.WaitAsync(budget.Token);
+                    try {return (Hits:await Web.Search(s,q,budget.Token,category),Error:"");}
+                    finally {gate.Release();}
+                } catch(Exception ex) when(!ct.IsCancellationRequested) {
+                    return (Hits:Array.Empty<Result>(),Error:s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));
+                }
             }));
             ct.ThrowIfCancellationRequested();
             var books=responses.SelectMany(x=>x.Hits).ToArray();

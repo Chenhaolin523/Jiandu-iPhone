@@ -65,12 +65,17 @@ partial class Reader
             Register(remote.PauseCommand,()=>{resumeAfterCall=false;Pause();});
             Register(remote.TogglePlayPauseCommand,Toggle);
             Register(remote.StopCommand,Stop);
+            Register(remote.PreviousTrackCommand,()=>Seek(false));
+            Register(remote.NextTrackCommand,()=>Seek(true));
+            Register(remote.SkipBackwardCommand,()=>Seek(false));
+            Register(remote.SkipForwardCommand,()=>Seek(true));
+            RemoteDistance();
         }
         return true;
     }
     void Status()
     {
-        play.Title=paused?"继续":"暂停";
+        SetPlayTitle(paused?"继续":"暂停");
         MPNowPlayingInfoCenter.DefaultCenter.NowPlaying=new MPNowPlayingInfo {
             Title=book.Chapters[chapter].Title,Artist=book.Title,PlaybackRate=paused?0:1
         };
@@ -84,7 +89,7 @@ partial class Reader
     void Pause()
     {
         if(current==null || paused) return;
-        paused=true;
+        paused=true;sampleTime=0;
         needsRestart=loading!=null || synth?.PauseSpeaking(AVSpeechBoundary.Immediate)!=true;
         if(needsRestart) synth?.StopSpeaking(AVSpeechBoundary.Immediate);
         Status();
@@ -99,7 +104,7 @@ partial class Reader
         if(!paused || interrupted || current==null || Expired() || !Activate()) return;
         paused=false;
         Status();
-        if(loading==null && (needsRestart || synth?.ContinueSpeaking()!=true)) Speak(row);
+        if(loading==null && (needsRestart || synth?.ContinueSpeaking()!=true)) Speak(row,startAt:offset);
     }
     void Start(int n)
     {
@@ -112,18 +117,22 @@ partial class Reader
             deadline=Environment.TickCount64+minutes*60000L;
             sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(minutes),_=>{Stop();UI.Say("定时已结束");});
         }
-        Speak(n,first:true);
+        Speak(n,first:true,startAt:offset);
     }
-    void Speak(int n,bool first=false,bool announceChapter=false)
+    void Speak(int n,bool first=false,bool announceChapter=false,int startAt=0)
     {
         if(!active || synth==null || Expired()) return;
         Save(n);
         if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) Reveal(false);
-        var u=AVSpeechUtterance.FromString((announceChapter?book.Chapters[chapter].Title+"。":"")+Lines[n]);
+        var prefix=announceChapter?book.Chapters[chapter].Title+"。":"";
+        offset=Math.Clamp(startAt,0,Math.Max(0,Lines[n].Length-1));
+        utteranceOrigin=offset-prefix.Length;
+        sampleTime=0;
+        var u=AVSpeechUtterance.FromString(prefix+Lines[n][offset..]);
         var id=State.Prefs.StringForKey("voice");
         u.Voice=(!string.IsNullOrEmpty(id)?AVSpeechSynthesisVoice.FromIdentifier(id):null)
             ?? AVSpeechSynthesisVoice.FromLanguage("zh-CN");
-        u.Rate=Screens.Speeds[Screens.Option("speed",Screens.Speeds.Length)];
+        u.Rate=Screens.Rate;
         if(first && UIAccessibility.IsVoiceOverRunning) u.PreUtteranceDelay=0.65;
         current=u;
         if(first || announceChapter || needsRestart) Status();
@@ -136,7 +145,7 @@ partial class Reader
         if(current!=null && loading!=null) loading.Cancel();
         current=null;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
         synth?.StopSpeaking(AVSpeechBoundary.Immediate);
-        play.Title="朗读";
+        SetPlayTitle("播放");
         if(!ownsSession) return;
         ownsSession=false;
         foreach(var (command,token) in controls) {

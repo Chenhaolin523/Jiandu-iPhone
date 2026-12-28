@@ -6,7 +6,11 @@ namespace ReadBox;
 
 public record Position(int Chapter, int Row, long Modified);
 public record Mark(int Chapter, int Row, string Label);
-public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source);
+public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source)
+{
+    public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+        Author.Contains(query,StringComparison.OrdinalIgnoreCase);
+}
 public record Progress(string Id, Position At, Mark[] Marks);
 public record Snapshot(int Version, Progress[] Books);
 [JsonSerializable(typeof(Book))]
@@ -59,6 +63,58 @@ public sealed class Library : IDisposable
         try { body(); Run("COMMIT"); } catch { Run("ROLLBACK"); throw; }
     }
     public void Save(Book book)=>Atomic(()=>SaveCore(book));
+    // Same file hash, different chapter boundaries. Match exact text, using the old
+    // reading order to disambiguate repeated short paragraphs.
+    public void ImportLocal(Book book)=>Atomic(()=>{
+        var prior=Rows("SELECT chapter,rownum,modified FROM books WHERE id=@p0 AND source=''",
+            r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),book.Id).SingleOrDefault();
+        if(prior==null) { SaveCore(book);return; }
+        var old=Open(book.Id);
+        var marks=Marks(book.Id);
+        var targets=marks.Select(m=>(m.Chapter,m.Row)).Append((prior.Chapter,prior.Row)).Distinct().ToArray();
+        var starts=new int[old.Chapters.Length];
+        int length=0;
+        for(int c=0;c<starts.Length;c++) {
+            starts[c]=length;
+            length+=old.Chapters[c].Paragraphs.Length+1;
+        }
+        var hits=new Dictionary<string,List<(int C,int R,int Order)>>();
+        string Text(int c,int r)=>c>=0 && c<starts.Length && r>=0 && r<old.Chapters[c].Paragraphs.Length
+            ?old.Chapters[c].Paragraphs[r]:"";
+        foreach(var (c,r) in targets) hits.TryAdd(Text(c,r),[]);
+        int index=0;
+        for(int c=0;c<book.Chapters.Length;c++) {
+            var part=book.Chapters[c];
+            if(hits.TryGetValue(part.Title,out var headings)) headings.Add((c,0,index));
+            index++;
+            for(int r=0;r<part.Paragraphs.Length;r++,index++)
+                if(hits.TryGetValue(part.Paragraphs[r],out var matches)) matches.Add((c,r,index));
+        }
+        (int C,int R) Locate(int c,int r) {
+            int order=starts[Math.Clamp(c,0,starts.Length-1)]+1+r;
+            var matches=hits[Text(c,r)];
+            if(matches.Count>0) {
+                var best=matches.MinBy(m=>Math.Abs(m.Order-order));
+                return (best.C,best.R);
+            }
+            for(int i=0;i<book.Chapters.Length;i++) {
+                int size=book.Chapters[i].Paragraphs.Length;
+                if(order<=size || i==book.Chapters.Length-1) return (i,Math.Clamp(order-1,0,size-1));
+                order-=size+1;
+            }
+            return (0,0);
+        }
+        SaveCore(book);
+        if(prior.Modified!=0) {
+            var pos=Locate(prior.Chapter,prior.Row);
+            Move(book.Id,pos.C,pos.R);
+        }
+        Run("DELETE FROM marks WHERE id=@p0",book.Id);
+        foreach(var m in marks) {
+            var pos=Locate(m.Chapter,m.Row);
+            Add(book.Id,new Mark(pos.C,pos.R,m.Label));
+        }
+    });
     // Old databases still carry inline text. New writes store the index and chapter bodies separately.
     void SaveCore(Book book)
     {

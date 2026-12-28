@@ -1,0 +1,156 @@
+using Foundation;
+using UIKit;
+using ReadBox;
+using MediaPlayer;
+using static State;
+
+sealed class AdjustableButton : UIButton
+{
+    public Action<bool>? Adjust;
+    public AdjustableButton() : base(CoreGraphics.CGRect.Empty)
+    {
+        SetTitleColor(UIColor.SystemBlue,UIControlState.Normal);
+        IsAccessibilityElement=true;
+        AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
+        TitleLabel!.AdjustsFontSizeToFitWidth=true;
+        TitleLabel.MinimumScaleFactor=.75f;
+        WidthAnchor.ConstraintEqualTo(52).Active=true;
+        HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
+    }
+    public override void AccessibilityIncrement()=>Adjust?.Invoke(true);
+    public override void AccessibilityDecrement()=>Adjust?.Invoke(false);
+}
+sealed class ReadingTable : UITableView
+{
+    public Func<UIAccessibilityScrollDirection,bool>? Turn;
+    public ReadingTable() : base(CoreGraphics.CGRect.Empty,UITableViewStyle.Grouped) {}
+    public override bool AccessibilityScroll(UIAccessibilityScrollDirection direction)
+    {
+        if(direction is UIAccessibilityScrollDirection.Left or UIAccessibilityScrollDirection.Right)
+            return Turn?.Invoke(direction)==true;
+        return base.AccessibilityScroll(direction);
+    }
+}
+
+partial class Reader
+{
+    readonly AdjustableButton playButton=new(),distanceButton=new();
+    readonly UIBarButtonItem distance;
+    static readonly string[] Choices=["15 秒","30 秒","60 秒","按句子","按段落","按章节","按书签"];
+    static readonly string[] Short=["15秒","30秒","60秒","句子","段落","章节","书签"];
+    Jump Unit=>(Jump)Screens.Option("jump",Choices.Length);
+    int offset;
+    double measuredRate;
+    long sampleTime;
+    int sampleOffset,utteranceOrigin;
+    void SetPlayTitle(string title)
+    {
+        playButton.SetTitle(title,UIControlState.Normal);
+        playButton.AccessibilityLabel=title;
+    }
+    void SetupButtons()
+    {
+        SetPlayTitle("播放");
+        playButton.Adjust=Seek;
+        playButton.TouchUpInside+=(_,_)=>Toggle();
+        playButton.AccessibilityIdentifier="reader.speech";
+        playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
+        distanceButton.AccessibilityIdentifier="reader.jump";
+        distanceButton.AccessibilityHint="上下轻扫调整，轻点两下选择距离或跳转";
+        distanceButton.Adjust=forward=>SetDistance((int)Unit+(forward?1:-1));
+        distanceButton.ShowsMenuAsPrimaryAction=true;
+        RefreshDistance();
+    }
+    void Haptic()
+    {
+        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
+        using var feedback=new UIImpactFeedbackGenerator(UIImpactFeedbackStyle.Light);
+        feedback.ImpactOccurred();
+    }
+    void SetDistance(int index)
+    {
+        if(index<0 || index>=Choices.Length || (int)Unit==index) return;
+        Prefs.SetInt(index,"jump");
+        RefreshDistance();
+        Haptic();
+    }
+    void RefreshDistance()
+    {
+        int index=(int)Unit;
+        string label=(Unit.Seconds()>0?"约 ":"")+Choices[index];
+        distanceButton.SetTitle(Short[index],UIControlState.Normal);
+        distanceButton.AccessibilityLabel="快进/快退距离";
+        playButton.AccessibilityValue=distanceButton.AccessibilityValue=label;
+        var choices=Choices.Select((name,i)=>{
+            var choice=UIAction.Create(name,null,null,_=>SetDistance(i));
+            choice.State=index==i?UIMenuElementState.On:UIMenuElementState.Off;
+            return choice;
+        }).ToArray();
+        distanceButton.Menu=UIMenu.Create("快进/快退距离",new UIMenuElement[]{
+            UIAction.Create("快退 · "+label,UIImage.GetSystemImage("gobackward"),null,_=>Seek(false)),
+            UIAction.Create("快进 · "+label,UIImage.GetSystemImage("goforward"),null,_=>Seek(true)),
+            UIMenu.Create("",null,UIMenuIdentifier.None,UIMenuOptions.DisplayInline,choices)
+        });
+        if(ownsSession) RemoteDistance();
+    }
+    void RemoteDistance()
+    {
+        var remote=MPRemoteCommandCenter.Shared;
+        foreach(var command in new[]{remote.SkipForwardCommand,remote.SkipBackwardCommand}) {
+            command.Enabled=Unit.Seconds()>0;
+            if(command.Enabled) command.PreferredIntervals=[Unit.Seconds()];
+        }
+    }
+    void Track(Foundation.NSRange range,AVFoundation.AVSpeechUtterance u)
+    {
+        if(current?.Handle!=u.Handle || paused || needsRestart || loading!=null) return;
+        int pos=(int)range.Location+utteranceOrigin;
+        if(pos<0 || pos>=Lines[row].Length) return;
+        offset=pos;
+        long now=Environment.TickCount64;
+        if(sampleTime!=0 && pos>sampleOffset && now-sampleTime>1000) {
+            double speed=ReadingNavigation.Length(Lines[row].AsSpan(sampleOffset,pos-sampleOffset))*1000/(now-sampleTime);
+            if(speed is >=1 and <=40) measuredRate=measuredRate==0?speed:measuredRate*.7+speed*.3;
+            sampleTime=0;
+        }
+        if(sampleTime==0) {sampleTime=now;sampleOffset=pos;}
+    }
+    async void Seek(bool forward)
+    {
+        if(!active || loading!=null || interrupted) return;
+        using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        loading=task;
+        var unit=Unit;
+        var from=new Cursor(chapter,row,offset);
+        bool playing=current!=null;
+        if(playing) {
+            needsRestart=true;
+            synth?.StopSpeaking(AVFoundation.AVSpeechBoundary.Immediate);
+        }
+        try {
+            async Task<string[]> Load(int c) {
+                await LoadSection(c,task.Token);
+                return book.Chapters[c].Paragraphs;
+            }
+            var target=await ReadingNavigation.Move(from,unit,forward,book.Chapters.Length,Load,
+                unit==Jump.Bookmark?Db.Marks(book.Id):[],measuredRate>0?measuredRate:5.5*Screens.Rate/.5,task.Token);
+            if(target is not {} to) {
+                UI.Say(unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首");
+                return;
+            }
+            await Load(to.Chapter);
+            if(!active || task.IsCancellationRequested) return;
+            SelectPosition(to.Chapter,to.Row,true);
+            offset=to.Offset;
+            Reveal(!playing);
+            Haptic();
+            if(!playing || paused) UI.Say($"{book.Chapters[chapter].Title}，第 {row+1} 段，第 {offset+1} 字");
+        } catch(Exception ex) {
+            if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);
+            else if(active) UI.Say("跳转已超时");
+        } finally {
+            loading=null;
+            if(playing && current!=null && !paused && active) Speak(row,startAt:offset);
+        }
+    }
+}
