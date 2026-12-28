@@ -148,6 +148,13 @@ sealed class SectionHeaderView : UITableViewHeaderFooterView
 
 sealed class MenuCell : UITableViewCell
 {
+    readonly UILabel nameLabel=new() {
+        Font=UI.BodyFont,AdjustsFontForContentSizeCategory=true,Lines=0,IsAccessibilityElement=false
+    };
+    readonly UILabel choiceLabel=new() {
+        Font=UIFont.PreferredSubheadline ?? UI.BodyFont,TextColor=UIColor.SecondaryLabel,
+        AdjustsFontForContentSizeCategory=true,Lines=0,IsAccessibilityElement=false
+    };
     readonly UIButton trigger=new(UIButtonType.Custom) {
         ShowsMenuAsPrimaryAction=true,
         BackgroundColor=UIColor.Clear,
@@ -157,8 +164,19 @@ sealed class MenuCell : UITableViewCell
     {
         SelectionStyle=UITableViewCellSelectionStyle.None;
         IsAccessibilityElement=false;
+        var labels=new UIStackView([nameLabel,choiceLabel]) {
+            Axis=UILayoutConstraintAxis.Vertical,Spacing=5,UserInteractionEnabled=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        ContentView.AddSubview(labels);
         ContentView.AddSubview(trigger);
+        var margins=ContentView.LayoutMarginsGuide;
         NSLayoutConstraint.ActivateConstraints([
+            labels.LeadingAnchor.ConstraintEqualTo(margins.LeadingAnchor),
+            labels.TrailingAnchor.ConstraintEqualTo(margins.TrailingAnchor),
+            labels.TopAnchor.ConstraintEqualTo(margins.TopAnchor),
+            labels.BottomAnchor.ConstraintEqualTo(margins.BottomAnchor),
+            trigger.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
             trigger.LeadingAnchor.ConstraintEqualTo(ContentView.LeadingAnchor),
             trigger.TrailingAnchor.ConstraintEqualTo(ContentView.TrailingAnchor),
             trigger.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor),
@@ -168,8 +186,8 @@ sealed class MenuCell : UITableViewCell
     public void Configure(string title,string[] options,int selected,Action<int> choose,string identifier)
     {
         string value=options[Math.Clamp(selected,0,options.Length-1)];
-        var content=UI.Text(title,value);
-        ContentConfiguration=content;
+        nameLabel.Text=title;
+        choiceLabel.Text=value;
         var chev=new UIImageView(UIImage.GetSystemImage("chevron.up.chevron.down")) {
             TintColor=UIColor.TertiaryLabel,
             IsAccessibilityElement=false

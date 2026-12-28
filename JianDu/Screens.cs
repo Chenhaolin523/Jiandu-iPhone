@@ -144,7 +144,7 @@ static class Screens
         p.Header(b.Title);
         if(!string.IsNullOrWhiteSpace(b.Author)) p.Add("作者",null,b.Author,symbol:"person");
         p.Add("简介",null,string.IsNullOrWhiteSpace(b.Intro)?"无":b.Intro,symbol:"text.alignleft");
-        p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>Read(p,b,chapter,e.At.Row),b.Chapters[chapter].Title,symbol:"book.fill");
+        p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>Read(p,b,chapter,e.At.Row,explicitLocation:false),b.Chapters[chapter].Title,symbol:"book.fill");
         p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r))),$"共 {e.Count} 章",symbol:"list.bullet");
         p.Add("书签",()=>p.Push(Marks(b,(q,c,r)=>Read(q,b,c,r))),$"{Db.Marks(id).Count} 个",symbol:"bookmark");
         p.Add("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{ Db.Group(id,g);p.Refresh(); }),e.Group,symbol:"folder");
@@ -167,10 +167,12 @@ static class Screens
         },true));
     });
     internal static string Duration(long seconds) => $"{seconds/60} 分 {seconds%60} 秒";
-    internal static void Read(Page p,Book book,int c,int r) => p.Work("正在打开章节",async ct=> {
+    internal static void Read(Page p,Book book,int c,int r,bool explicitLocation=true) => p.Work("正在打开章节",async ct=> {
         await EnsureChapter(book,c,ct);
         ct.ThrowIfCancellationRequested();
-        if(p.NavigationController?.TopViewController==p) p.Push(new Reader(book,c,r));
+        if(p.NavigationController?.TopViewController!=p) return;
+        if(explicitLocation) AudioPlayer.Shared.SelectLocation(book,c,r);
+        p.Push(new Reader(book,c,r));
     });
     public static async Task EnsureChapter(Book b,int c,CancellationToken ct)
     {
@@ -226,10 +228,7 @@ static class Screens
                     var loaded=await Web.Details(new Result(src,h.Title,h.Author,h.Url,h.Intro),ct);
                     ct.ThrowIfCancellationRequested();
                     await Storage(db=>{
-                        db.Save(loaded);
-                        int c=Math.Clamp(h.At.Chapter,0,loaded.Chapters.Length-1);
-                        db.Move(loaded.Id,c,Math.Max(0,h.At.Row));
-                        if(h.Seconds>0) db.Count(loaded.Id,h.Seconds);
+                        db.RestoreHistory(loaded,h);
                         return true;
                     },ct);
                     UI.SuccessHaptic();
@@ -239,12 +238,12 @@ static class Screens
                 });
                 var options=new Page.Option[] {
                     new("恢复到书架",RestoreBook),
-                    new("删除此记录",()=>{
+                    new("删除此记录",()=>q.Ask($"删除《{h.Title}》的历史记录？","删除后将无法从阅读历史恢复此书。","删除",()=>{
                         Db.DeleteHistory(h.Id);
                         q.Refresh();
                         UI.SuccessHaptic();
                         UI.Say("已删除历史记录");
-                    },true)
+                    },true),true)
                 };
                 q.Add(h.Title,RestoreBook,detail,options:options,symbol:"arrow.counterclockwise.circle");
             }
@@ -402,7 +401,7 @@ static class Screens
         if(p.PresentedViewController!=null) return;
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(300));
         var sheet=new SourceCheckSheet(all.Count,cts);
-        p.PresentViewController(sheet,UI.Animate,null);
+        await p.PresentViewControllerAsync(sheet,UI.Animate);
         UI.Say($"正在检查 {all.Count} 个书源");
         long lastUi=0;
         SourceCheck[]? results=null;
@@ -431,7 +430,7 @@ static class Screens
         int reachable=results.Count(x=>x.Status==SourceStatus.Reachable);
         int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
         string summary=$"共 {all.Count} 个书源，入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。"+
-            "\n仅检测入口响应和规则完整性。待复查和已停用的书源不会被批量删除。";
+            "\n仅检测入口响应和规则完整性。清理无效源会保留待复查和已停用的书源。";
         if(invalid.Length>0)
             summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
         void ConfirmDelete() {

@@ -84,6 +84,7 @@ public class ReaderScene : UIWindowSceneDelegate
                 }
             }
             string summary=$"已导入 {count} 本书"+(failures.Count==0?"":$"，{failures.Count} 本失败");
+            if(count>0) UI.SuccessHaptic();
             string detail=string.Join("\n",failures);
             if(keepPage || HasPresentation(tabs,nav) || nav.TopViewController!=shelf || tabs.SelectedViewController!=nav) {
                 shelf.ImportResult=(summary,detail);

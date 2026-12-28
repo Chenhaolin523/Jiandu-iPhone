@@ -219,13 +219,27 @@ sealed class AudioPlayer
     public void SyncPosition(Book book,int c,int n,int off=0)
     {
         if(CurrentBook?.Id!=book.Id) return;
-        if(IsPlaying) return;
+        if(IsPlaying || loading!=null) return;
         CurrentBook=book;
         Chapter=Math.Clamp(c,0,book.Chapters.Length-1);
         Row=book.Chapters[Chapter].Paragraphs.Length>0?Math.Clamp(n,0,book.Chapters[Chapter].Paragraphs.Length-1):0;
         Offset=Math.Max(0,off);
         UpdateNowPlaying();
         NotifyState();
+    }
+    // An explicit chapter or bookmark selection takes precedence over the last audio cursor.
+    public void SelectLocation(Book book,int chapter,int row)
+    {
+        if(!IsBook(book.Id)) return;
+        bool play=IsPlaying;
+        if(loading!=null) { var request=loading; loading=null; request.Cancel(); }
+        if(play) { needsRestart=true; ResetSynth(); }
+        CurrentBook=book;
+        Chapter=chapter;
+        Row=Math.Clamp(row,0,Lines.Length-1);
+        Offset=0;
+        if(play) Speak(Row,first:true,announceChapter:Row==0);
+        else { UpdateNowPlaying(); NotifyState(); }
     }
     public bool PerformMagicTap()
     {
@@ -273,7 +287,7 @@ sealed class AudioPlayer
     }
     public void Start(Book book,int c,int n,int startAt=0)
     {
-        if(loading!=null) return;
+        if(loading!=null && IsBook(book.Id)) return;
         Stop(deactivateSession:false,clearBook:false);
         CurrentBook=book;
         Chapter=Math.Clamp(c,0,book.Chapters.Length-1);
@@ -304,11 +318,15 @@ sealed class AudioPlayer
         loading=task;
         try {
             await Screens.EnsureChapter(book,c,task.Token);
-            if(task.IsCancellationRequested || CurrentBook?.Id!=book.Id) return;
+            task.Token.ThrowIfCancellationRequested();
+            if(loading!=task || CurrentBook!=book) return;
             loading=null;
             Start(book,c,n,startAt);
         } catch(Exception ex) {
-            if(!task.IsCancellationRequested) NoticeRequested?.Invoke("无法启动朗读",ex.Message);
+            if(loading==task) {
+                Stop();
+                NoticeRequested?.Invoke("无法启动朗读",task.IsCancellationRequested?"请求超时，请重试。":ex.Message);
+            }
         } finally { if(loading==task) loading=null; }
     }
     static bool HasSpeakable(string text)
@@ -323,8 +341,9 @@ sealed class AudioPlayer
         ResetSynth();
         var s=EnsureSynth();
         n=Math.Clamp(n,0,Lines.Length-1);
-        SavePosition(Chapter,n,force:true);
+        Row=n;
         Offset=Math.Clamp(startAt,0,Math.Max(0,Lines[n].Length-1));
+        SavePosition(Chapter,n,force:true);
         queuedChapter=Chapter;
         queuedNextRow=n;
         needsRestart=false;
@@ -448,7 +467,8 @@ sealed class AudioPlayer
         loading=task;
         try {
             await Screens.EnsureChapter(book,targetChapter,task.Token);
-            if(task.IsCancellationRequested || CurrentBook?.Id!=book.Id) return;
+            task.Token.ThrowIfCancellationRequested();
+            if(loading!=task || CurrentBook!=book) return;
             if(wasPlaying && Expired()) return;
             Chapter=targetChapter;
             Row=0;
@@ -458,13 +478,15 @@ sealed class AudioPlayer
             NotifyPosition();
             UpdateNowPlaying();
             NotifyState();
-            if(wasPlaying && speaking && !paused) {
+            if(speaking && !paused) {
+                loading=null;
                 Speak(0,first:true,announceChapter:true,startAt:0);
             } else {
                 UI.Haptic();
                 UI.Say(book.Chapters[Chapter].Title);
             }
         } catch(Exception ex) {
+            if(loading!=task || CurrentBook!=book) return;
             if(wasPlaying) Stop();
             NoticeRequested?.Invoke("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);
         } finally { if(loading==task) loading=null; }
@@ -475,7 +497,7 @@ sealed class AudioPlayer
         UI.Haptic();
         JumpChapter(Chapter+1,listening:IsPlaying);
     }
-    public async void Seek(bool forward,Func<int,CancellationToken,Task<string[]>>? chapterLoader=null)
+    public async void Seek(bool forward)
     {
         if(CurrentBook is not {} book || loading!=null || interrupted) return;
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -493,7 +515,6 @@ sealed class AudioPlayer
         try {
             async Task<string[]> Load(int c) {
                 if(book.Chapters[c].Paragraphs.Length==0) SuspendQueue();
-                if(chapterLoader!=null) return await chapterLoader(c,task.Token);
                 await Screens.EnsureChapter(book,c,task.Token);
                 return book.Chapters[c].Paragraphs;
             }
@@ -507,7 +528,8 @@ sealed class AudioPlayer
                 return;
             }
             await Load(to.Chapter);
-            if(task.IsCancellationRequested || CurrentBook?.Id!=book.Id) return;
+            task.Token.ThrowIfCancellationRequested();
+            if(loading!=task || CurrentBook!=book) return;
             SuspendQueue();
             chapterChanged=to.Chapter!=from.Chapter;
             Chapter=to.Chapter;
@@ -532,19 +554,22 @@ sealed class AudioPlayer
                 });
             }
         } catch(Exception ex) {
+            if(loading!=task) return;
             if(!task.IsCancellationRequested) NoticeRequested?.Invoke("无法跳转",ex.Message);
             else Dispatch(()=>UI.Say("跳转已超时"));
         } finally {
-            if(loading==task) loading=null;
-            if(wasSpeaking && speaking && needsRestart && !paused && CurrentBook?.Id==book.Id)
-                Speak(Row,first:false,announceChapter:moved && chapterChanged,startAt:Offset);
+            if(loading==task) {
+                loading=null;
+                if(speaking && needsRestart && !paused && CurrentBook==book)
+                    Speak(Row,first:false,announceChapter:moved && chapterChanged,startAt:Offset);
+            }
         }
     }
     public void Stop(bool clearBook=false)=>Stop(deactivateSession:true,clearBook:clearBook);
     void Stop(bool deactivateSession,bool clearBook)
     {
         sleep?.Invalidate();sleep?.Dispose();sleep=null;deadline=0;
-        if(speaking && loading!=null) loading.Cancel();
+        if(loading is {} request) { loading=null; request.Cancel(); }
         RecordListenTime();
         speaking=false;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
         ResetSynth();

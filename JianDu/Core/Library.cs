@@ -193,6 +193,15 @@ public sealed class Library : IDisposable
         "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds FROM history ORDER BY modified DESC,title",
         r=>new HistoryItem(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
             r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10)));
+    public void RestoreHistory(Book book,HistoryItem item) => Atomic(()=> {
+        if(book.Id!=item.Id || book.Source!=item.Source || book.Url!=item.Url)
+            throw new InvalidDataException("书籍来源已改变，请重新搜索此书。");
+        if(Rows("SELECT id FROM books WHERE id=@p0",r=>r.GetString(0),book.Id).Count!=0)
+            throw new InvalidOperationException("此书已在书架中，请直接打开。");
+        SaveCore(book);
+        Move(book.Id,Math.Clamp(item.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,item.At.Row));
+        Run("UPDATE books SET seconds=@p1 WHERE id=@p0",book.Id,item.Seconds);
+    });
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
     public void Add(string id,Mark m) => Run("INSERT OR IGNORE INTO marks VALUES(@p0,@p1,@p2,@p3)",id,m.Chapter,m.Row,m.Label);
     public void Remove(string id,Mark m) => Run("DELETE FROM marks WHERE id=@p0 AND chapter=@p1 AND rownum=@p2",id,m.Chapter,m.Row);
@@ -207,11 +216,13 @@ public sealed class Library : IDisposable
     public void SaveSources(IEnumerable<Source> sources) => Atomic(()=> {
         foreach (var src in sources) Run("INSERT OR REPLACE INTO sources VALUES(@p0,@p1)",src.Url,src.Json);
     });
-    public int RemoveInvalidSources(IEnumerable<SourceCheck> checks)
+    public int RemoveInvalidSources(IEnumerable<SourceCheck> checks) =>
+        RemoveCheckedSources(checks.Where(x=>x.Status==SourceStatus.Invalid && x.Source.Enabled));
+    public int RemoveCheckedSources(IEnumerable<SourceCheck> checks)
     {
         int removed=0;
         Atomic(()=>{
-            foreach(var item in checks.Where(x=>x.Status==SourceStatus.Invalid && x.Source.Enabled)) {
+            foreach(var item in checks) {
                 using var delete=Command("DELETE FROM sources WHERE url=@p0 AND json=@p1",item.Source.Url,item.Source.Json);
                 removed+=delete.ExecuteNonQuery();
             }

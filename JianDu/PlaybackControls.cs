@@ -129,10 +129,7 @@ partial class Reader
     {
         if(!active || loading!=null) return;
         if(IsAudioBook && AudioPlayer.Shared.Speaking) {
-            AudioPlayer.Shared.Seek(forward,async (c,ct)=>{
-                await LoadSection(c,ct);
-                return book.Chapters[c].Paragraphs;
-            });
+            AudioPlayer.Shared.Seek(forward);
             return;
         }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));

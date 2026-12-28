@@ -14,7 +14,7 @@ partial class Reader : UITableViewController
     NSTimer? focusCommit;
     int chapter,row;
     long started;
-    bool active;
+    bool active,commitReadingPosition;
     bool reflowing;
     double priorWidth;
     readonly UIBarButtonItem previous,next,more;
@@ -69,8 +69,7 @@ partial class Reader : UITableViewController
         previous=Tool("backward.end","上一章",()=>Change(chapter-1,0));
         next=Tool("forward.end","下一章",()=>Change(chapter+1,0));
         // Standard expandable pull-up toolbar button (UIMenu pops up from the bottom-right control).
-        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,UIBarButtonItemStyle.Plain,null) {
-            Menu=BuildMoreMenu(),
+        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
             AccessibilityLabel="更多",
             Width=44,
             AccessibilityHint="展开章节导航、书签、阅读和听书设置",
@@ -87,6 +86,7 @@ partial class Reader : UITableViewController
             ct.ThrowIfCancellationRequested();
             if(p.NavigationController is not {} nav || nav.TopViewController!=p || NavigationController!=nav) return;
             chapter=c;row=Math.Clamp(r,0,Lines.Length-1);offset=0;
+            AudioPlayer.Shared.SelectLocation(book,chapter,row);
             nav.PopToViewController(this,UI.Animate);
         });
     }
@@ -150,7 +150,7 @@ partial class Reader : UITableViewController
             swipeRight?.RequireGestureRecognizerToFail(back);
         AttachAudio();
         State.MagicTap=PerformMagicTap;
-        started=Environment.TickCount64;
+        UpdateReadingClock();
         Save(row,true);
         Reveal(!IsPlayingThisBook);
         Nearby(chapter);
@@ -172,13 +172,14 @@ partial class Reader : UITableViewController
             RecordTime();
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
-            started=Environment.TickCount64;
+            UpdateReadingClock();
             if(IsPlayingThisBook) Reveal(false);
         }));
     }
     public override void ViewWillDisappear(bool animated)
     {
         active=false;
+        if(commitReadingPosition && !speaking) { Save(row,true); commitReadingPosition=false; }
         State.MagicTap=null;
         DetachAudio();
         CancelPendingFocus();
@@ -201,10 +202,21 @@ partial class Reader : UITableViewController
         focusCommit=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(800),_=>{
             focusCommit=null;
             if(active && !IsPlayingThisBook && loading==null && !reflowing) {
-                SelectPosition(targetChapter,targetRow);
-                Db.RecordHistory(book,chapter,row);
+                // Focus alone must not write history or change a paused audio session.
+                if(!speaking && ready.Contains(targetChapter) && (chapter!=targetChapter || row!=targetRow)) {
+                    chapter=targetChapter;
+                    row=targetRow;
+                    commitReadingPosition=true;
+                    offset=0;
+                }
             }
         });
+    }
+    void UpdateReadingClock()
+    {
+        if(!active || IsPlayingThisBook || UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active)
+            RecordTime();
+        else if(started==0) started=Environment.TickCount64;
     }
     void RecordTime()
     {

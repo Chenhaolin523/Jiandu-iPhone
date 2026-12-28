@@ -73,7 +73,6 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         ReloadMatches();
         UI.SuccessHaptic();
         UI.Say($"搜索完成，共 {matches.Length} 条结果");
-        if(UIAccessibility.IsVoiceOverRunning && matches.Length>0) UI.Focus(TableView,0,0);
     }
 
     [Export("searchBarCancelButtonClicked:")]

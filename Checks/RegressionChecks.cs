@@ -252,6 +252,13 @@ static class RegressionChecks
         check(history.Count==1 && history[0].Id=="hist-1" && history[0].At.Chapter==1 && history[0].Seconds==45 &&
             history[0].Source=="https://book.invalid" && history[0].Url=="https://book.invalid/book1",
             "在线书籍播放或滚动后写入阅读历史，从书架移除后仍保留并可恢复");
+        library.RestoreHistory(trackedOnline,history.Single());
+        var restored=library.Shelf().Single(x=>x.Id==trackedOnline.Id);
+        check(restored.At.Chapter==1 && restored.Seconds==45 && library.History().Single().Seconds==45,
+            "恢复在线书籍后时长不重复累加");
+        library.Count(trackedOnline.Id,12);
+        library.Delete(trackedOnline.Id);
+        check(library.History().Single().Seconds==57,"重复移除后只增加实际阅读时间");
         library.DeleteHistory("hist-1");
         check(library.History().Count==0,"阅读历史支持删除单条记录");
 
@@ -428,6 +435,10 @@ static class RegressionChecks
             library.SaveSources([deadSource]);
             check(library.RemoveInvalidSources(checkedAll)==1 && library.Sources().Count==2,
                 "只批量清理无效且仍与检查结果一致的书源");
+            library.SaveSources([pausedSource]);
+            check(library.RemoveCheckedSources(checkedAll.Take(3))==1 && library.Sources().Single().Json==pausedSource.Json,
+                "明细页批量删除跳过检查后被替换或停用的书源");
+            library.SaveSources([okSource,httpSource]);
         }
         foreach(var code in new[]{HttpStatusCode.Forbidden,HttpStatusCode.TooManyRequests,HttpStatusCode.BadGateway}) {
             using var transient=new HttpClient(new Fake((req,ct)=>new(code)));

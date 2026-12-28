@@ -33,6 +33,7 @@ partial class Reader
         if(changed || force) offset=0;
         chapter=c;
         Save(n,force || changed);
+        if(!IsPlayingThisBook) AudioPlayer.Shared.SyncPosition(book,chapter,row,offset);
         if(changed || force) Nearby(c);
     }
     void Nearby(int c)

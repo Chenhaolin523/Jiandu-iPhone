@@ -18,7 +18,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     string filter="";
     bool searching;
     bool hasSearched;
-    bool autoFocused;
+    bool autoFocused,runOnAppear;
     int finished;
     long lastUiRefresh;
     int refreshScheduled;
@@ -56,7 +56,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             searchBar.AccessibilityIdentifier="discover.searchbar";
             searchBar.SizeToFit();
         }
-        if(runImmediately) BeginSearch(initialTerm);
+        runOnAppear=runImmediately;
     }
 
     public override void ViewDidLoad()
@@ -78,6 +78,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public override void ViewDidAppear(bool animated)
     {
         base.ViewDidAppear(animated);
+        if(runOnAppear) { runOnAppear=false; BeginSearch(query); return; }
         if(!autoFocused && !hasSearched && searchBar!=null) {
             autoFocused=true;
             searchBar.BecomeFirstResponder();
@@ -104,36 +105,34 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public void CancelButtonClicked(UISearchBar bar)
     {
         bar.ResignFirstResponder();
-        if(!hasSearched && !searching) NavigationController?.PopViewController(UI.Animate);
-        else if(searching) activeTask?.Cancel();
+        activeTask?.Cancel();
+        NavigationController?.PopViewController(UI.Animate);
     }
 
-    void ScheduleRefresh(bool force=false)
+    void ScheduleRefresh(CancellationToken token)
     {
         long now=Environment.TickCount64;
-        if(!force && now-Volatile.Read(ref lastUiRefresh)<350) return;
-        if(Interlocked.Exchange(ref refreshScheduled,1)!=0 && !force) return;
+        if(token.IsCancellationRequested || now-Volatile.Read(ref lastUiRefresh)<350) return;
+        if(Interlocked.Exchange(ref refreshScheduled,1)!=0) return;
         BeginInvokeOnMainThread(()=>{
             Volatile.Write(ref lastUiRefresh,Environment.TickCount64);
             Interlocked.Exchange(ref refreshScheduled,0);
-            Rebuild();
+            if(!token.IsCancellationRequested && searching && NavigationController?.TopViewController==this) Rebuild();
         });
     }
 
     async void BeginSearch(string term)
     {
         activeTask?.Cancel();
-        activeTask?.Dispose();
-        var task=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var task=new CancellationTokenSource(TimeSpan.FromSeconds(45));
         activeTask=task;
         var ct=task.Token;
 
         query=term;
         hasSearched=true;
         searching=true;
-        finished=0;
+        lock(syncLock) { liveBooks.Clear(); liveErrors.Clear(); finished=0; }
         filter="";
-        lock(syncLock) { liveBooks.Clear(); liveErrors.Clear(); }
         Rebuild();
         UI.Say(string.IsNullOrEmpty(term)?"正在加载":$"正在搜索{term}");
 
@@ -159,45 +158,39 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                             perSource.CancelAfter(TimeSpan.FromSeconds(perSourceSeconds));
                             var hits=await Web.Search(s,term,perSource.Token,categoryUrl).ConfigureAwait(false);
                             if(hits.Length>0) {
-                                lock(syncLock) liveBooks.AddRange(hits);
-                                if(!ct.IsCancellationRequested) ScheduleRefresh();
+                                lock(syncLock) { if(!ct.IsCancellationRequested) liveBooks.AddRange(hits); }
+                                ScheduleRefresh(ct);
                             }
                         } finally {
                             gate.Release();
-                            int count=Interlocked.Increment(ref finished);
+                            int count;
+                            lock(syncLock) count=ct.IsCancellationRequested ? 0 : Interlocked.Increment(ref finished);
                             if(!ct.IsCancellationRequested && (count==sources.Length || count%3==0))
-                                ScheduleRefresh();
+                                ScheduleRefresh(ct);
                         }
                     } catch(Exception ex) when(!ct.IsCancellationRequested) {
-                        lock(syncLock) liveErrors.Add(s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));
-                        ScheduleRefresh();
+                        lock(syncLock) if(!ct.IsCancellationRequested) liveErrors.Add(s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));
+                        ScheduleRefresh(ct);
                     }
-                })).ConfigureAwait(false);
+                }));
             }
-            if(ct.IsCancellationRequested) return;
-            searching=false;
-            BeginInvokeOnMainThread(()=>{
-                Rebuild();
-                if(ct.IsCancellationRequested || NavigationController?.TopViewController!=this || View?.Window==null) return;
-                int matched;
-                lock(syncLock) matched=liveBooks.Count(b=>b.Matches(query,activeScope));
-                UI.SuccessHaptic();
-                UI.Say($"搜索完成，共 {matched} 条结果");
-                if(UIAccessibility.IsVoiceOverRunning) FocusFirstResult();
-            });
+            ct.ThrowIfCancellationRequested();
+            if(activeTask!=task || NavigationController?.TopViewController!=this || View?.Window==null) return;
+            int matched;
+            lock(syncLock) matched=liveBooks.Count(b=>b.Matches(query,activeScope));
+            UI.SuccessHaptic();
+            UI.Say($"搜索完成，共 {matched} 条结果");
         } catch(OperationCanceledException) {
-            searching=false;
-            BeginInvokeOnMainThread(Rebuild);
+            if(activeTask==task && !ct.IsCancellationRequested) UI.Say("搜索已取消");
         } catch(Exception ex) {
-            searching=false;
-            BeginInvokeOnMainThread(()=>{ Rebuild(); this.Notice("搜索未完成",ex.Message); });
+            if(activeTask==task && !ct.IsCancellationRequested) this.Notice("搜索未完成",ex.Message);
+        } finally {
+            if(activeTask==task) {
+                activeTask=null;
+                searching=false;
+                Rebuild();
+            }
         }
-    }
-
-    void FocusFirstResult()
-    {
-        for(int s=0;s<sections.Count;s++)
-            if(sections[s].Rows.Count>0) { UI.Focus(TableView,0,s); return; }
     }
 
     void Rebuild()

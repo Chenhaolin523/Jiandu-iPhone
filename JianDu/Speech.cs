@@ -15,13 +15,21 @@ partial class Reader
         AudioPlayer.Shared.PositionChanged+=OnAudioPositionChanged;
         if(IsAudioBook && AudioPlayer.Shared.Speaking) {
             int c=AudioPlayer.Shared.Chapter,r=AudioPlayer.Shared.Row,off=AudioPlayer.Shared.Offset;
-            if(c>=0 && c<book.Chapters.Length && book.Chapters[c].Paragraphs.Length>0) {
+            if(c>=0 && c<book.Chapters.Length && AudioPlayer.Shared.CurrentBook is {} current && AdoptChapter(current,c)) {
                 chapter=c;
                 row=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
                 offset=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[row].Length-1));
             }
         }
         SyncPlayButton();
+    }
+    bool AdoptChapter(Book current,int c)
+    {
+        if(c>=current.Chapters.Length || current.Chapters[c].Url!=book.Chapters[c].Url ||
+            current.Chapters[c].Paragraphs.Length==0) return false;
+        if(book.Chapters[c].Paragraphs.Length==0) book.Chapters[c]=current.Chapters[c];
+        if(ready.Add(c)) ReloadPreservingViewport(c);
+        return true;
     }
     void DetachAudio()
     {
@@ -35,9 +43,9 @@ partial class Reader
     void OnAudioPositionChanged(Book activeBook,int c,int r,int off)=>BeginInvokeOnMainThread(()=>{
         if(!active || activeBook.Id!=book.Id) return;
         if(c<0 || c>=book.Chapters.Length) return;
-        bool needReload=book.Chapters[c].Paragraphs.Length>0 && ready.Add(c);
-        if(needReload) ReloadPreservingViewport(c);
-        if(!ready.Contains(c)) return;
+        var player=AudioPlayer.Shared;
+        if(!ReferenceEquals(player.CurrentBook,activeBook) || player.Chapter!=c || player.Row!=r ||
+            !AdoptChapter(activeBook,c)) return;
         chapter=c;
         row=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
         offset=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[row].Length-1));
@@ -45,6 +53,7 @@ partial class Reader
     });
     void SyncPlayButton()
     {
+        UpdateReadingClock();
         // Always show "暂停" when playing and "播放" when stopped or paused (never "继续").
         string label=IsPlayingThisBook?"暂停":"播放";
         if(playButton.AccessibilityLabel!=label) SetPlayTitle(label);
@@ -53,7 +62,6 @@ partial class Reader
     void Toggle()
     {
         CancelPendingFocus();
-        Db.RecordHistory(book,chapter,row);
         if(IsAudioBook && AudioPlayer.Shared.Speaking) {
             AudioPlayer.Shared.Toggle();
             return;

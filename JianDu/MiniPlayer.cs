@@ -41,6 +41,8 @@ sealed class MiniPlayerBar : UIView
         TranslatesAutoresizingMaskIntoConstraints=false
     };
 
+    // UIKit holds the context menu delegate weakly.
+    readonly MiniPlayMenuDelegate playMenu=new();
     public Action? OpenReader;
 
     public MiniPlayerBar()
@@ -78,7 +80,7 @@ sealed class MiniPlayerBar : UIView
         }) {Direction=UISwipeGestureRecognizerDirection.Down};
         playButton.AddGestureRecognizer(swipeUp);
         playButton.AddGestureRecognizer(swipeDown);
-        playButton.AddInteraction(new UIContextMenuInteraction(new MiniPlayMenuDelegate()));
+        playButton.AddInteraction(new UIContextMenuInteraction(playMenu));
 
         nextButton.SetImage(UIImage.GetSystemImage("forward.end.fill"),UIControlState.Normal);
         nextButton.TintColor=UIColor.Label;
@@ -218,7 +220,12 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     [Export("navigationController:willShowViewController:animated:")]
     public void WillShowViewController(UINavigationController nav,UIViewController viewController,bool animated)
     {
-        UpdateMiniBarVisibility(viewController);
+        if(SelectedViewController==nav) UpdateMiniBarVisibility(viewController);
+    }
+    [Export("navigationController:didShowViewController:animated:")]
+    public void DidShowViewController(UINavigationController nav,UIViewController viewController,bool animated)
+    {
+        if(SelectedViewController==nav) UpdateMiniBarVisibility(viewController);
     }
     public override void ViewDidLayoutSubviews()
     {
@@ -249,11 +256,12 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         if(player.CurrentBook is not {} book) return;
         if(SelectedViewController is not UINavigationController nav) return;
         if(nav.TopViewController is Reader existing && existing.BookId==book.Id) return;
+        int chapter=player.Chapter,row=player.Row;
         if(nav.TopViewController is Page page) {
             page.Work("正在打开正文",async ct=>{
-                await Screens.EnsureChapter(book,player.Chapter,ct);
+                await Screens.EnsureChapter(book,chapter,ct);
                 ct.ThrowIfCancellationRequested();
-                if(nav.TopViewController==page) page.Push(new Reader(book,player.Chapter,player.Row));
+                if(nav.TopViewController==page && ReferenceEquals(book,player.CurrentBook)) page.Push(new Reader(book,chapter,row));
             });
         } else {
             _ = OpenFromAnyController(nav,book,player.Chapter,player.Row);
@@ -262,7 +270,10 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     static async Task OpenFromAnyController(UINavigationController nav,Book book,int chapter,int row)
     {
         try {
-            await Screens.EnsureChapter(book,chapter,CancellationToken.None);
+            var owner=nav.TopViewController;
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await Screens.EnsureChapter(book,chapter,timeout.Token);
+            if(nav.TopViewController!=owner || !ReferenceEquals(book,AudioPlayer.Shared.CurrentBook)) return;
             nav.PushViewController(new Reader(book,chapter,row),UI.Animate);
         } catch(Exception ex) {
             nav.TopViewController?.Notice("无法打开正文",ex.Message);

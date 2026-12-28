@@ -28,7 +28,7 @@ sealed class SourceCheckSheet : UIViewController
         TextColor=UIColor.Label,
         TextAlignment=UITextAlignment.Center,
         AdjustsFontForContentSizeCategory=true,
-        IsAccessibilityElement=true,
+        IsAccessibilityElement=false,
         TranslatesAutoresizingMaskIntoConstraints=false
     };
     readonly UILabel hintLabel=new() {
@@ -44,6 +44,7 @@ sealed class SourceCheckSheet : UIViewController
     readonly UIButton cancelButton;
     readonly CancellationTokenSource cts;
     readonly int total;
+    int displayed;
 
     public SourceCheckSheet(int totalCount,CancellationTokenSource cancellation)
     {
@@ -52,7 +53,9 @@ sealed class SourceCheckSheet : UIViewController
         ModalPresentationStyle=UIModalPresentationStyle.PageSheet;
         ModalInPresentation=true;
         if(SheetPresentationController is {} sheet) {
-            sheet.Detents=[UISheetPresentationControllerDetent.Create("source-check",_=>new System.Runtime.InteropServices.NFloat(260))];
+            sheet.Detents=UI.Large
+                ? [UISheetPresentationControllerDetent.CreateLargeDetent()]
+                : [UISheetPresentationControllerDetent.CreateMediumDetent(),UISheetPresentationControllerDetent.CreateLargeDetent()];
             sheet.PrefersGrabberVisible=true;
             sheet.PreferredCornerRadius=20;
         }
@@ -65,7 +68,20 @@ sealed class SourceCheckSheet : UIViewController
             AccessibilityLabel="取消检查",
             AccessibilityIdentifier="sourcecheck.cancel"
         };
-        cancelButton.TouchUpInside+=(_,_)=>cts.Cancel();
+        cancelButton.TouchUpInside+=(_,_)=>Cancel();
+    }
+
+    void Cancel()
+    {
+        if(!cancelButton.Enabled) return;
+        cancelButton.Enabled=false;
+        cts.Cancel();
+    }
+
+    public override bool AccessibilityPerformEscape()
+    {
+        Cancel();
+        return true;
     }
 
     public override void ViewDidLoad()
@@ -74,27 +90,41 @@ sealed class SourceCheckSheet : UIViewController
         View!.BackgroundColor=UIColor.SystemBackground;
         Update(0,total);
 
-        var stack=new UIStackView([titleLabel,progressBar,countLabel,hintLabel,cancelButton]) {
+        View.AccessibilityViewIsModal=true;
+        var scroll=new UIScrollView {TranslatesAutoresizingMaskIntoConstraints=false};
+        View.AddSubview(scroll);
+        var stack=new UIStackView([titleLabel,progressBar,countLabel,hintLabel]) {
             Axis=UILayoutConstraintAxis.Vertical,
             Alignment=UIStackViewAlignment.Fill,
             Spacing=14,
             TranslatesAutoresizingMaskIntoConstraints=false
         };
         stack.SetCustomSpacing(8,progressBar);
-        stack.SetCustomSpacing(18,hintLabel);
-        View.AddSubview(stack);
-
+        scroll.AddSubview(stack);
+        View.AddSubview(cancelButton);
         var safe=View.SafeAreaLayoutGuide;
+        var content=scroll.ContentLayoutGuide;
         NSLayoutConstraint.ActivateConstraints([
-            stack.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,24),
-            stack.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-24),
-            stack.CenterYAnchor.ConstraintEqualTo(safe.CenterYAnchor),
+            scroll.TopAnchor.ConstraintEqualTo(safe.TopAnchor,18),
+            scroll.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,24),
+            scroll.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-24),
+            scroll.BottomAnchor.ConstraintEqualTo(cancelButton.TopAnchor,-12),
+            stack.WidthAnchor.ConstraintEqualTo(scroll.FrameLayoutGuide.WidthAnchor),
+            stack.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor),
+            stack.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor),
+            stack.TopAnchor.ConstraintEqualTo(content.TopAnchor,8),
+            stack.BottomAnchor.ConstraintEqualTo(content.BottomAnchor,-8),
+            cancelButton.LeadingAnchor.ConstraintEqualTo(scroll.LeadingAnchor),
+            cancelButton.TrailingAnchor.ConstraintEqualTo(scroll.TrailingAnchor),
+            cancelButton.BottomAnchor.ConstraintEqualTo(safe.BottomAnchor,-12),
             cancelButton.HeightAnchor.ConstraintGreaterThanOrEqualTo(44)
         ]);
     }
 
     public void Update(int done,int count)
     {
+        if(done<displayed) return;
+        displayed=done;
         int safeTotal=Math.Max(1,count);
         float fraction=Math.Clamp((float)done/safeTotal,0f,1f);
         progressBar.SetProgress(fraction,animated:false);
@@ -155,7 +185,6 @@ sealed class SourceCheckDetailPage : UITableViewController
 
     void UpdateToolbar()
     {
-        selectedUrls.RemoveWhere(url=>!items.Any(x=>x.Source.Url==url));
         bool allSelected=items.Count>0 && selectedUrls.Count==items.Count;
         selectAllButton.Title=allSelected?"取消全选":"全选";
         selectAllButton.Enabled=items.Count>0;
@@ -183,15 +212,21 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(selectedUrls.Count==0) return;
         int count=selectedUrls.Count;
         this.Ask($"删除选中的 {count} 个书源？","删除后对应书籍未缓存的章节将无法加载。","删除",()=>{
-            var toRemove=selectedUrls.ToHashSet();
-            foreach(var url in toRemove) Db.RemoveSource(url);
-            items.RemoveAll(x=>toRemove.Contains(x.Source.Url));
+            activeCheck?.Cancel();
+            int removed=Db.RemoveCheckedSources(items.Where(x=>selectedUrls.Contains(x.Source.Url)));
+            var remaining=Db.Sources().ToDictionary(s=>s.Url);
+            items.RemoveAll(x=>!remaining.ContainsKey(x.Source.Url));
+            for(int i=0;i<items.Count;i++) {
+                var changed=remaining[items[i].Source.Url];
+                if(changed.Json!=items[i].Source.Json)
+                    items[i]=new SourceCheck(changed,SourceStatus.Review,"书源已修改，请重新检查");
+            }
             selectedUrls.Clear();
             onMutated();
             UpdateToolbar();
             TableView.ReloadData();
-            UI.SuccessHaptic();
-            UI.Say($"已删除 {count} 个书源");
+            if(removed>0) UI.SuccessHaptic();
+            UI.Say($"已删除 {removed} 个书源"+(count>removed?"，已跳过更改的书源":""));
         },true);
     }
 
@@ -201,9 +236,9 @@ sealed class SourceCheckDetailPage : UITableViewController
         var current=items[index];
         var freshSource=Db.Sources().FirstOrDefault(s=>s.Url==current.Source.Url) ?? current.Source;
         activeCheck?.Cancel();
-        activeCheck?.Dispose();
-        activeCheck=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var ct=activeCheck.Token;
+        using var request=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        activeCheck=request;
+        var ct=request.Token;
         NavigationItem.Prompt=$"正在检查 {freshSource.Name}";
         UI.Say($"正在检查 {freshSource.Name}");
         try {
@@ -216,7 +251,9 @@ sealed class SourceCheckDetailPage : UITableViewController
             UI.Say($"{freshSource.Name}，{StatusLabel(updated.Status)}，{updated.Reason}");
         } catch(OperationCanceledException) {}
         catch(Exception ex) { this.Notice("检查失败",ex.Message); }
-        finally { NavigationItem.Prompt=null; }
+        finally {
+            if(activeCheck==request) { activeCheck=null; NavigationItem.Prompt=null; }
+        }
     }
 
     void ToggleDisableSingle(int index)
@@ -224,6 +261,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(index<0 || index>=items.Count) return;
         var current=items[index];
         var fresh=Db.Sources().FirstOrDefault(s=>s.Url==current.Source.Url) ?? current.Source;
+        activeCheck?.Cancel();
         var toggled=fresh.Toggle();
         Db.SaveSources([toggled]);
         items[index]=toggled.Enabled
@@ -240,6 +278,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(index<0 || index>=items.Count) return;
         var src=items[index].Source;
         this.Ask($"删除书源「{src.Name}」？","尚未缓存的章节将无法加载。","删除",()=>{
+            activeCheck?.Cancel();
             Db.RemoveSource(src.Url);
             selectedUrls.Remove(src.Url);
             items.RemoveAll(x=>x.Source.Url==src.Url);
