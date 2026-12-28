@@ -36,6 +36,16 @@ static class UI
         feedback.ImpactOccurred();
 #pragma warning restore CA1422
     }
+    // Crisp double-tap "tick-tock" feedback for completed actions (search done, add to shelf, delete book/source).
+    public static void SuccessHaptic()
+    {
+        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
+#pragma warning disable CA1422
+        using var feedback=new UINotificationFeedbackGenerator();
+        feedback.Prepare();
+        feedback.NotificationOccurred(UINotificationFeedbackType.Success);
+#pragma warning restore CA1422
+    }
     public static void Push(this UIViewController owner,UIViewController next)
     {
         if (owner.NavigationController is { } nav) nav.PushViewController(next,Animate);
@@ -102,6 +112,85 @@ static class UI
     }
 }
 
+sealed class SectionHeaderView : UITableViewHeaderFooterView
+{
+    readonly UILabel label=new() {
+        Lines=0,
+        LineBreakMode=UILineBreakMode.WordWrap,
+        AdjustsFontForContentSizeCategory=true,
+        TextColor=UIColor.Label,
+        IsAccessibilityElement=false,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    public SectionHeaderView(NSString reuse) : base(reuse)
+    {
+        IsAccessibilityElement=true;
+        AccessibilityTraits=UIAccessibilityTrait.Header;
+        ContentView.AddSubview(label);
+        var g=ContentView.LayoutMarginsGuide;
+        NSLayoutConstraint.ActivateConstraints([
+            label.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
+            label.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
+            label.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,14),
+            label.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-8)
+        ]);
+    }
+    public void Configure(string title,string identifier)
+    {
+        label.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        label.Text=title;
+        IsAccessibilityElement=true;
+        AccessibilityTraits=UIAccessibilityTrait.Header;
+        AccessibilityLabel=title;
+        AccessibilityIdentifier=identifier;
+    }
+}
+
+sealed class MenuCell : UITableViewCell
+{
+    readonly UIButton trigger=new(UIButtonType.Custom) {
+        ShowsMenuAsPrimaryAction=true,
+        BackgroundColor=UIColor.Clear,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    public MenuCell(UITableViewCellStyle style,string reuse) : base(style,reuse)
+    {
+        SelectionStyle=UITableViewCellSelectionStyle.None;
+        IsAccessibilityElement=false;
+        ContentView.AddSubview(trigger);
+        NSLayoutConstraint.ActivateConstraints([
+            trigger.LeadingAnchor.ConstraintEqualTo(ContentView.LeadingAnchor),
+            trigger.TrailingAnchor.ConstraintEqualTo(ContentView.TrailingAnchor),
+            trigger.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor),
+            trigger.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor)
+        ]);
+    }
+    public void Configure(string title,string[] options,int selected,Action<int> choose,string identifier)
+    {
+        string value=options[Math.Clamp(selected,0,options.Length-1)];
+        var content=UI.Text(title,value);
+        ContentConfiguration=content;
+        var chev=new UIImageView(UIImage.GetSystemImage("chevron.up.chevron.down")) {
+            TintColor=UIColor.TertiaryLabel,
+            IsAccessibilityElement=false
+        };
+        chev.SizeToFit();
+        AccessoryView=chev;
+        Accessory=UITableViewCellAccessory.None;
+        var actions=options.Select((label,i)=>{
+            var act=UIAction.Create(label,null,null,_=>choose(i));
+            act.State=i==selected?UIMenuElementState.On:UIMenuElementState.Off;
+            return act;
+        }).ToArray();
+        trigger.Menu=UIMenu.Create(title,actions);
+        trigger.IsAccessibilityElement=true;
+        trigger.AccessibilityLabel=title;
+        trigger.AccessibilityValue=value;
+        trigger.AccessibilityIdentifier=identifier;
+        ContentView.BringSubviewToFront(trigger);
+    }
+}
+
 sealed class AdjustableCell(UITableViewCellStyle style,string reuse) : UITableViewCell(style,reuse)
 {
     public Func<bool,string?>? Adjust;
@@ -121,7 +210,8 @@ sealed class AdjustableCell(UITableViewCellStyle style,string reuse) : UITableVi
 class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false);
+    public record MenuChoice(string[] Options,int Selected,Action<int> Choose);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null);
     sealed class Section(string? title)
     {
         public string? Title {get;}=title;
@@ -144,6 +234,12 @@ class Page : UITableViewController
     {
         if(sections.Count==0) sections.Add(new Section(null));
         sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading));
+    }
+    public void Menu(string name,string[] options,int selected,Action<int> choose)
+    {
+        if(sections.Count==0) sections.Add(new Section(null));
+        string current=options[Math.Clamp(selected,0,options.Length-1)];
+        sections[^1].Items.Add(new(name,null,current,null,false,Menu:new(options,selected,choose)));
     }
     public void Header(string name) => sections.Add(new Section(name));
     public void UpdateStatus(string status) { if(busy!=null) NavigationItem.Prompt=status; }
@@ -211,22 +307,24 @@ class Page : UITableViewController
     {
         var title=sections[(int)section].Title;
         if(string.IsNullOrEmpty(title)) return null!;
-        var header=table.DequeueReusableHeaderFooterView("header") ?? new UITableViewHeaderFooterView(new NSString("header"));
-        var content=UI.Text(title);
-        content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
-        content.TextProperties.Color=UIColor.Label;
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(16,UI.Large?10:16,8,UI.Large?10:16);
-        header.ContentConfiguration=content;
-        header.IsAccessibilityElement=true;
-        header.AccessibilityLabel=title;
-        header.AccessibilityTraits=UIAccessibilityTrait.Header;
-        header.AccessibilityIdentifier=$"menu.{Title}.header.{section}";
+        var header=table.DequeueReusableHeaderFooterView("header") as SectionHeaderView
+            ?? new SectionHeaderView(new NSString("header"));
+        header.Configure(title,$"menu.{Title}.header.{section}");
         return header;
     }
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
         var list=sections[path.Section].Items;
         var item=list[path.Row];
+        if(item.Menu is {} menuChoice) {
+            var menuCell=table.DequeueReusableCell("menu") as MenuCell
+                ?? new MenuCell(UITableViewCellStyle.Default,"menu");
+            menuCell.Configure(item.Name,menuChoice.Options,menuChoice.Selected,idx=>{
+                menuChoice.Choose(idx);
+                Refresh();
+            },$"menu.{Title}.{path.Section}.{path.Row}");
+            return menuCell;
+        }
         var cell=item.Adjust!=null
             ? (table.DequeueReusableCell("adjustable") as AdjustableCell ?? new AdjustableCell(UITableViewCellStyle.Default,"adjustable"))
             : (table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice"));

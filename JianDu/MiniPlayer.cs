@@ -1,0 +1,271 @@
+using CoreGraphics;
+using Foundation;
+using UIKit;
+using ReadBox;
+
+sealed class MiniPlayerBar : UIView
+{
+    readonly UIVisualEffectView backdrop=new(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemChromeMaterial)) {
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly UIView separator=new() {
+        BackgroundColor=UIColor.Separator,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly UIButton titleButton=new(UIButtonType.System) {
+        TranslatesAutoresizingMaskIntoConstraints=false,
+        HorizontalAlignment=UIControlContentHorizontalAlignment.Leading
+    };
+    readonly UILabel titleLabel=new() {
+        Font=UIFont.PreferredSubheadline ?? UI.BodyFont,
+        TextColor=UIColor.Label,
+        Lines=1,
+        LineBreakMode=UILineBreakMode.TailTruncation,
+        AdjustsFontForContentSizeCategory=true,
+        IsAccessibilityElement=false,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly UILabel subtitleLabel=new() {
+        Font=UIFont.PreferredCaption1 ?? UI.BodyFont,
+        TextColor=UIColor.SecondaryLabel,
+        Lines=1,
+        LineBreakMode=UILineBreakMode.TailTruncation,
+        AdjustsFontForContentSizeCategory=true,
+        IsAccessibilityElement=false,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly AdjustableButton playButton=new(primary:true) {
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly UIButton nextButton=new(UIButtonType.System) {
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+
+    public Action? OpenReader;
+
+    public MiniPlayerBar()
+    {
+        TranslatesAutoresizingMaskIntoConstraints=false;
+        AddSubview(backdrop);
+        AddSubview(separator);
+
+        var textStack=new UIStackView([titleLabel,subtitleLabel]) {
+            Axis=UILayoutConstraintAxis.Vertical,
+            Spacing=2,
+            UserInteractionEnabled=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        titleButton.AddSubview(textStack);
+        titleButton.IsAccessibilityElement=true;
+        titleButton.AccessibilityIdentifier="miniplayer.book";
+        titleButton.TouchUpInside+=(_,_)=>OpenReader?.Invoke();
+
+        playButton.AccessibilityIdentifier="miniplayer.play";
+        playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
+        playButton.TouchUpInside+=(_,_)=>AudioPlayer.Shared.Toggle();
+        playButton.Adjust=forward=>{
+            if(!AudioPlayer.Shared.HasBook || AudioPlayer.Shared.IsBusy || AudioPlayer.Shared.Interrupted) return;
+            playButton.AccessibilityValue=playButton.AccessibilityValue=="\u200B"?"\u200B\u200B":"\u200B";
+            AudioPlayer.Shared.Seek(forward);
+        };
+        playButton.MagicTap=()=>AudioPlayer.Shared.PerformMagicTap();
+        // Visual (non-VoiceOver) vertical swipe and long-press menu mirror the VoiceOver seek gestures.
+        var swipeUp=new UISwipeGestureRecognizer(()=>{
+            if(AudioPlayer.Shared.HasBook) AudioPlayer.Shared.Seek(true);
+        }) {Direction=UISwipeGestureRecognizerDirection.Up};
+        var swipeDown=new UISwipeGestureRecognizer(()=>{
+            if(AudioPlayer.Shared.HasBook) AudioPlayer.Shared.Seek(false);
+        }) {Direction=UISwipeGestureRecognizerDirection.Down};
+        playButton.AddGestureRecognizer(swipeUp);
+        playButton.AddGestureRecognizer(swipeDown);
+        playButton.AddInteraction(new UIContextMenuInteraction(new MiniPlayMenuDelegate()));
+
+        nextButton.SetImage(UIImage.GetSystemImage("forward.end.fill"),UIControlState.Normal);
+        nextButton.TintColor=UIColor.Label;
+        nextButton.IsAccessibilityElement=true;
+        nextButton.AccessibilityLabel="下一章";
+        nextButton.AccessibilityIdentifier="miniplayer.next";
+        nextButton.TouchUpInside+=(_,_)=>AudioPlayer.Shared.NextChapter();
+
+        var row=new UIStackView([titleButton,playButton,nextButton]) {
+            Axis=UILayoutConstraintAxis.Horizontal,
+            Alignment=UIStackViewAlignment.Center,
+            Spacing=10,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        AddSubview(row);
+
+        var safe=SafeAreaLayoutGuide;
+        NSLayoutConstraint.ActivateConstraints([
+            backdrop.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            backdrop.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            backdrop.TopAnchor.ConstraintEqualTo(TopAnchor),
+            backdrop.BottomAnchor.ConstraintEqualTo(BottomAnchor),
+
+            separator.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
+            separator.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
+            separator.TopAnchor.ConstraintEqualTo(TopAnchor),
+            separator.HeightAnchor.ConstraintEqualTo(0.5f),
+
+            textStack.LeadingAnchor.ConstraintEqualTo(titleButton.LeadingAnchor),
+            textStack.TrailingAnchor.ConstraintEqualTo(titleButton.TrailingAnchor),
+            textStack.TopAnchor.ConstraintGreaterThanOrEqualTo(titleButton.TopAnchor,4),
+            textStack.BottomAnchor.ConstraintLessThanOrEqualTo(titleButton.BottomAnchor,-4),
+            textStack.CenterYAnchor.ConstraintEqualTo(titleButton.CenterYAnchor),
+
+            titleButton.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
+            nextButton.WidthAnchor.ConstraintEqualTo(44),
+            nextButton.HeightAnchor.ConstraintEqualTo(44),
+
+            row.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,14),
+            row.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-14),
+            row.TopAnchor.ConstraintEqualTo(TopAnchor,6),
+            row.BottomAnchor.ConstraintEqualTo(BottomAnchor,-6)
+        ]);
+        titleButton.SetContentHuggingPriority(100,UILayoutConstraintAxis.Horizontal);
+        titleButton.SetContentCompressionResistancePriority(250,UILayoutConstraintAxis.Horizontal);
+        Refresh();
+    }
+
+    sealed class MiniPlayMenuDelegate : UIContextMenuInteractionDelegate
+    {
+        public override UIContextMenuConfiguration? GetConfigurationForMenu(UIContextMenuInteraction interaction,CGPoint location)
+        {
+            if(!AudioPlayer.Shared.HasBook) return null;
+            return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create("朗读控制",[
+                UIAction.Create("快退",UIImage.GetSystemImage("gobackward"),null,_=>AudioPlayer.Shared.Seek(false)),
+                UIAction.Create("快进",UIImage.GetSystemImage("goforward"),null,_=>AudioPlayer.Shared.Seek(true)),
+                UIAction.Create("下一章",UIImage.GetSystemImage("forward.end"),null,_=>AudioPlayer.Shared.NextChapter())
+            ]));
+        }
+    }
+
+    public void Refresh()
+    {
+        var player=AudioPlayer.Shared;
+        if(player.CurrentBook is {} book) {
+            titleLabel.Text=book.Title;
+            titleLabel.TextColor=UIColor.Label;
+            subtitleLabel.Text=book.Chapters[player.Chapter].Title;
+            subtitleLabel.Hidden=false;
+            titleButton.Enabled=true;
+            titleButton.AccessibilityLabel=$"现在朗读，{book.Title}";
+            titleButton.AccessibilityHint="轻点打开正文页";
+            titleButton.AccessibilityTraits=UIAccessibilityTrait.Button;
+        } else {
+            titleLabel.Text="未播放";
+            titleLabel.TextColor=UIColor.SecondaryLabel;
+            subtitleLabel.Text="";
+            subtitleLabel.Hidden=true;
+            titleButton.Enabled=false;
+            titleButton.AccessibilityLabel="未播放";
+            titleButton.AccessibilityHint=null;
+            titleButton.AccessibilityTraits=UIAccessibilityTrait.StaticText;
+            playButton.AccessibilityValue=null;
+        }
+        string playTitle=player.IsPlaying?"暂停":"播放";
+        playButton.SetTitle(playTitle,UIControlState.Normal);
+        playButton.AccessibilityLabel=playTitle;
+        playButton.LargeContentTitle=playTitle;
+        playButton.Enabled=player.HasBook;
+        playButton.Alpha=player.HasBook?1f:0.45f;
+        playButton.AccessibilityTraits=player.HasBook
+            ? UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable
+            : UIAccessibilityTrait.Button|UIAccessibilityTrait.NotEnabled;
+
+        nextButton.Enabled=player.CanNextChapter;
+        nextButton.TintColor=player.CanNextChapter?UIColor.Label:UIColor.TertiaryLabel;
+        nextButton.AccessibilityTraits=player.CanNextChapter
+            ? UIAccessibilityTrait.Button
+            : UIAccessibilityTrait.Button|UIAccessibilityTrait.NotEnabled;
+    }
+}
+
+sealed class RootTabController : UITabBarController, IUINavigationControllerDelegate
+{
+    readonly MiniPlayerBar miniBar=new();
+    const float BarHeight=60f;
+    bool barVisible=true;
+
+    public MiniPlayerBar MiniBar => miniBar;
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        View!.AddSubview(miniBar);
+        NSLayoutConstraint.ActivateConstraints([
+            miniBar.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor),
+            miniBar.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor),
+            miniBar.BottomAnchor.ConstraintEqualTo(TabBar.TopAnchor),
+            miniBar.HeightAnchor.ConstraintGreaterThanOrEqualTo(BarHeight)
+        ]);
+        miniBar.OpenReader=OpenCurrentBook;
+        AudioPlayer.Shared.StateChanged+=OnAudioChanged;
+        AudioPlayer.Shared.NoticeRequested+=OnAudioNotice;
+        ViewControllerSelected+=(_,_)=>UpdateMiniBarVisibility();
+    }
+    public void AttachNavigationControllers(UINavigationController[] controllers)
+    {
+        foreach(var nav in controllers) nav.Delegate=this;
+        ViewControllers=controllers;
+        UpdateMiniBarVisibility();
+    }
+    void OnAudioChanged()=>BeginInvokeOnMainThread(miniBar.Refresh);
+    void OnAudioNotice(string title,string text)=>BeginInvokeOnMainThread(()=>{
+        var target=(SelectedViewController as UINavigationController)?.TopViewController ?? SelectedViewController ?? this;
+        target.Notice(title,text);
+    });
+    [Export("navigationController:willShowViewController:animated:")]
+    public void WillShowViewController(UINavigationController nav,UIViewController viewController,bool animated)
+    {
+        UpdateMiniBarVisibility(viewController);
+    }
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        View?.BringSubviewToFront(miniBar);
+        UpdateInsets();
+    }
+    void UpdateMiniBarVisibility(UIViewController? incoming=null)
+    {
+        var activeTop=incoming ?? (SelectedViewController as UINavigationController)?.TopViewController;
+        bool show=activeTop!=null && !activeTop.HidesBottomBarWhenPushed;
+        barVisible=show;
+        miniBar.Hidden=!show;
+        miniBar.AccessibilityElementsHidden=!show;
+        UpdateInsets();
+    }
+    void UpdateInsets()
+    {
+        if(ViewControllers==null) return;
+        nfloat inset=barVisible?Math.Max(BarHeight,(float)miniBar.Bounds.Height):0;
+        var extra=new UIEdgeInsets(0,0,inset,0);
+        foreach(var vc in ViewControllers)
+            if(vc.AdditionalSafeAreaInsets!=extra) vc.AdditionalSafeAreaInsets=extra;
+    }
+    void OpenCurrentBook()
+    {
+        var player=AudioPlayer.Shared;
+        if(player.CurrentBook is not {} book) return;
+        if(SelectedViewController is not UINavigationController nav) return;
+        if(nav.TopViewController is Reader existing && existing.BookId==book.Id) return;
+        if(nav.TopViewController is Page page) {
+            page.Work("正在打开正文",async ct=>{
+                await Screens.EnsureChapter(book,player.Chapter,ct);
+                ct.ThrowIfCancellationRequested();
+                if(nav.TopViewController==page) page.Push(new Reader(book,player.Chapter,player.Row));
+            });
+        } else {
+            _ = OpenFromAnyController(nav,book,player.Chapter,player.Row);
+        }
+    }
+    static async Task OpenFromAnyController(UINavigationController nav,Book book,int chapter,int row)
+    {
+        try {
+            await Screens.EnsureChapter(book,chapter,CancellationToken.None);
+            nav.PushViewController(new Reader(book,chapter,row),UI.Animate);
+        } catch(Exception ex) {
+            nav.TopViewController?.Notice("无法打开正文",ex.Message);
+        }
+    }
+}

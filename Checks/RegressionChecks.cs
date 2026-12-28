@@ -242,6 +242,18 @@ static class RegressionChecks
             second.ReadChapter("test",0,"https://book.invalid/other")==null,"目录更新保留匹配网址的章节缓存");
         second.Delete("test");
         check(library.ReadChapter("test",0,online.Chapters[0].Url)==null,"移除书籍清除章节缓存");
+        var trackedOnline=new Book("hist-1","远山来信","作者甲",[new("第一章",["甲"],"https://book.invalid/1"),new("第二章",["乙"],"https://book.invalid/2")],"https://book.invalid","https://book.invalid/book1",Intro:"简介");
+        library.Save(trackedOnline);
+        library.RecordHistory(trackedOnline,1,0);
+        library.Count(trackedOnline.Id,45);
+        library.RecordHistory(book,0,0); // local book should not be stored in online restore history
+        library.Delete(trackedOnline.Id);
+        var history=library.History();
+        check(history.Count==1 && history[0].Id=="hist-1" && history[0].At.Chapter==1 && history[0].Seconds==45 &&
+            history[0].Source=="https://book.invalid" && history[0].Url=="https://book.invalid/book1",
+            "在线书籍播放或滚动后写入阅读历史，从书架移除后仍保留并可恢复");
+        library.DeleteHistory("hist-1");
+        check(library.History().Count==0,"阅读历史支持删除单条记录");
 
         // Multi-format ebook import checks: MOBI (uncompressed, PalmDOC LZ77, DRM rejection), FB2, DOCX, HTML, Markdown, RTF
         static byte[] BuildMobi(string html,ushort compression,ushort encryption,string title,string author,string intro) {

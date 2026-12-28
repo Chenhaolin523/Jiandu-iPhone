@@ -22,7 +22,10 @@ static class Preview
                 var visible=table.VisibleCells;
                 if(visible.Length==0) throw new Exception(page+" empty");
                 foreach(var cell in visible) {
-                    if(!cell.IsAccessibilityElement || string.IsNullOrWhiteSpace(cell.AccessibilityLabel))
+                    bool ok=cell is MenuCell
+                        ? cell.ContentView.Subviews.OfType<UIButton>().Any(b=>b.IsAccessibilityElement && !string.IsNullOrWhiteSpace(b.AccessibilityLabel))
+                        : cell.IsAccessibilityElement && !string.IsNullOrWhiteSpace(cell.AccessibilityLabel);
+                    if(!ok)
                         throw new Exception(page+" missing label");
                     if(cell.Bounds.Height<44 || cell.Bounds.Width>table.Bounds.Width+1)
                         throw new Exception(page+" invalid target "+cell.Bounds);
@@ -66,7 +69,7 @@ static class Preview
             await Task.Delay(250);
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="暂停")) throw new Exception("Failed to start speech");
             if(!reader.TableView.AccessibilityPerformMagicTap()) throw new Exception("Table Magic Tap pause failed");
-            if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="继续")) throw new Exception("Failed to pause");
+            if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="播放")) throw new Exception("Failed to pause to Play label");
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap resume failed");
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="暂停")) throw new Exception("Failed to resume");
             report.Add("Magic Tap responder-chain start/pause/resume controls OK");
@@ -187,6 +190,7 @@ partial class Reader
         if(chapter!=1) throw new Exception("Next chapter failed");
         Change(0,0);
         if(chapter!=0) throw new Exception("Previous chapter failed");
+        if(more.Menu==null) throw new Exception("More toolbar button missing expandable menu");
         if(!playButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable) ||
            !distanceButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
             throw new Exception("Missing adjustable controls");
@@ -221,64 +225,66 @@ partial class Reader
         Change(900,0);
         if(chapter!=900 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Next chapter position");
     }
-    List<(int Chapter,int Row)>? spokenRows;
     internal async Task VerifySpeechQueue(Action<string> progress)
     {
+        var player=AudioPlayer.Shared;
         progress("Seek and stale callback isolation");
         Change(0,0);
         SetDistance((int)Jump.Paragraph);
         Start(0);
-        long staleSession=speechSession;
-        var stale=current??throw new Exception("Empty first queue");
+        long staleSession=player.SessionId;
+        var stale=player.CurrentUtterance??throw new Exception("Empty first queue");
         var announcements=new List<string>();
         UI.ObserveAnnouncement=announcements.Add;
         playButton.AccessibilityIncrement();
-        if(row!=1 || speechSession==staleSession || current==null || current==stale)
+        await Task.Delay(100);
+        if(player.Row!=1 || player.SessionId==staleSession || player.CurrentUtterance==null || player.CurrentUtterance==stale)
             throw new Exception("Seek did not replace speech queue");
-        OnSpeechStarted(staleSession,stale);
-        OnSpeechFinished(staleSession,stale);
-        OnSpeechCancelled(staleSession,stale);
-        if(!speaking || paused || chapter!=0 || row!=1 || current==stale)
+        player.OnSpeechStarted(staleSession,stale);
+        player.OnSpeechFinished(staleSession,stale);
+        player.OnSpeechCancelled(staleSession,stale);
+        if(!player.Speaking || player.Paused || player.Chapter!=0 || player.Row!=1 || player.CurrentUtterance==stale)
             throw new Exception("Old callback changed seek position");
-        var beforePause=current!;
-        long prior=speechSession;
+        var beforePause=player.CurrentUtterance!;
+        long prior=player.SessionId;
         Pause();
-        OnSpeechFinished(prior,beforePause);
+        player.OnSpeechFinished(prior,beforePause);
         await Task.Delay(100);
         if(announcements.Count!=0) throw new Exception("Playing seek issued announcement");
         SetDistance((int)Jump.Chapter);
         playButton.AccessibilityIncrement();
         await Task.Delay(150);
-        if(!paused || chapter!=1 || row!=0 || announcements.Count!=1 ||
+        if(!player.Paused || player.Chapter!=1 || player.Row!=0 || announcements.Count!=1 ||
             announcements[0]!=book.Chapters[1].Title+"。"+ReadingNavigation.SentenceAt(book.Chapters[1].Paragraphs[0],0))
             throw new Exception("Paused chapter jump should announce the title and destination sentence once");
         UI.ObserveAnnouncement=null;
         SetDistance((int)Jump.Paragraph);
         playButton.AccessibilityIncrement();
+        await Task.Delay(100);
         Resume();
-        if(!speaking || paused || row!=1 || current==beforePause) throw new Exception("Pause resumed stale queue");
+        if(!player.Speaking || player.Paused || player.Row!=1 || player.CurrentUtterance==beforePause) throw new Exception("Pause resumed stale queue");
         Stop();
         SetDistance(0);
         Change(0,0);
         int saved=Screens.SpeechPercent;
         try {
             State.Prefs.SetInt(100,"speechPercent");
-            spokenRows=[];
+            player.SpokenRows=[];
             Start(0);
             var start=Environment.TickCount64;
             int previous=-1;
-            while(speaking && Environment.TickCount64-start<60000) {
-                if(previous!=spokenRows.Count) {
-                    previous=spokenRows.Count;
-                    progress($"Started {string.Join(",",spokenRows)} at {Environment.TickCount64-start} ms");
+            while(player.Speaking && Environment.TickCount64-start<60000) {
+                if(previous!=player.SpokenRows.Count) {
+                    previous=player.SpokenRows.Count;
+                    progress($"Started {string.Join(",",player.SpokenRows)} at {Environment.TickCount64-start} ms");
                 }
                 await Task.Delay(100);
             }
             var expected=book.Chapters.SelectMany((part,c)=>part.Paragraphs.Select((_,r)=>(c,r)));
-            if(speaking || !spokenRows.SequenceEqual(expected) || chapter!=1 || row!=2)
-                throw new Exception($"Speech callbacks {string.Join(",",spokenRows)}, active={speaking}, current={chapter}/{row}, queued={queue.Count}");
+            if(player.Speaking || !player.SpokenRows.SequenceEqual(expected) || player.Chapter!=1 || player.Row!=2)
+                throw new Exception($"Speech callbacks {string.Join(",",player.SpokenRows)}, active={player.Speaking}, current={player.Chapter}/{player.Row}, queued={player.QueueCount}");
         } finally {
-            spokenRows=null;
+            player.SpokenRows=null;
             State.Prefs.SetInt(saved,"speechPercent");
             Stop();
             Change(0,0);
@@ -286,6 +292,7 @@ partial class Reader
     }
     internal void VerifyInterruptions()
     {
+        var player=AudioPlayer.Shared;
         var remote=MediaPlayer.MPRemoteCommandCenter.Shared;
         SetDistance((int)Jump.Seconds15);
         if(!remote.SkipForwardCommand.Enabled || remote.NextTrackCommand.Enabled)
@@ -294,27 +301,27 @@ partial class Reader
         if(remote.SkipForwardCommand.Enabled || !remote.NextTrackCommand.Enabled)
             throw new Exception("Logical mode did not swap to track commands");
         SetDistance((int)Jump.Seconds15);
-        var before=current;
-        int position=row;
-        HandleInterruption(true,false);
-        if(!paused || !needsRestart) throw new Exception("Interruption did not invalidate speech");
-        HandleInterruption(false,true);
-        if(paused || current==null || current==before || row!=position)
+        var before=player.CurrentUtterance;
+        int position=player.Row;
+        player.HandleInterruption(true,false);
+        if(!player.Paused || !player.NeedsRestart) throw new Exception("Interruption did not invalidate speech");
+        player.HandleInterruption(false,true);
+        if(player.Paused || player.CurrentUtterance==null || player.CurrentUtterance==before || player.Row!=position)
             throw new Exception("Did not restart the same paragraph");
-        HandleInterruption(true,false);
-        HandleInterruption(false,false);
-        if(!paused) throw new Exception("Resumed without system hint");
-        HandleInterruption(true,false);
-        HandleInterruption(false,true);
-        if(!paused) throw new Exception("Unexpected automatic resume from pause");
+        player.HandleInterruption(true,false);
+        player.HandleInterruption(false,false);
+        if(!player.Paused) throw new Exception("Resumed without system hint");
+        player.HandleInterruption(true,false);
+        player.HandleInterruption(false,true);
+        if(!player.Paused) throw new Exception("Unexpected automatic resume from pause");
         Resume();
         Pause();
-        HandleInterruption(true,false);
-        HandleInterruption(false,true);
-        if(!paused) throw new Exception("Overrode user pause");
-        var commands=controls.Select(x=>x.Command).ToArray();
+        player.HandleInterruption(true,false);
+        player.HandleInterruption(false,true);
+        if(!player.Paused) throw new Exception("Overrode user pause");
+        var commands=player.ActiveCommands;
         Stop();
-        if(commands.Length!=8 || commands.Any(x=>x.Enabled) || controls.Count!=0)
+        if(commands.Length!=8 || commands.Any(x=>x.Enabled) || player.ActiveCommands.Length!=0)
             throw new Exception("Remote controls left active");
     }
 }

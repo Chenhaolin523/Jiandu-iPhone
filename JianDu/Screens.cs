@@ -80,9 +80,16 @@ static class Screens
         ct.ThrowIfCancellationRequested();
         if(page.NavigationController?.TopViewController==page) page.Push(Detail(book));
     });
+    internal static void RemoveBook(string id)
+    {
+        if(AudioPlayer.Shared.IsBook(id)) AudioPlayer.Shared.Stop(clearBook:true);
+        Db.Delete(id);
+        UI.SuccessHaptic();
+        UI.Say("已移除");
+    }
     public static Page Shelf()
     {
-        string filter="",group="";
+        string group="";
         return new Page("书架",p=> {
             if(p.ImportResult is {} last) p.Add("外部导入结果",()=>p.Ask(last.Summary,last.Detail,"知道了",()=>{
                 p.ImportResult=null;p.Refresh();
@@ -91,20 +98,16 @@ static class Screens
                 var book=await ImportBook(()=>ReadBookFile(path,ct),ct);
                 ct.ThrowIfCancellationRequested();
                 p.Refresh();
+                UI.SuccessHaptic();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
             }),"TXT、EPUB、MOBI、AZW3、PDF、DOCX 等",symbol:"square.and.arrow.down");
             var all=Db.Shelf();
-            p.Add("搜索图书",()=>p.Input("搜索书架","输入书名或作者，留空显示全部",filter,t=>{
-                filter=t;group="";p.Refresh();
-                UI.Say($"找到 {all.Count(e=>e.Matches(filter))} 本书");
-            }),filter==""?"按书名或作者搜索书架":filter,symbol:"magnifyingglass");
-            if(filter!="") p.Add("清除搜索",()=>{filter="";p.Refresh();},symbol:"xmark.circle");
+            p.Add("搜索图书",()=>p.Push(new ShelfSearchPage(p.Refresh)),"按书名或作者搜索书架",symbol:"magnifyingglass");
             var groups=all.Select(x=>x.Group).Where(x=>x!="").Distinct().ToList();
             if (groups.Count>0 || group!="") p.Add("选择分组",()=>p.Push(new Page("分组",q=> {
                 foreach(var g in groups.Prepend("")) q.Add(g==""?"所有分组":g,()=>{group=g;q.Back();},selected:g==group);
             })),group==""?"所有分组":group,symbol:"folder");
-            var entries=all.Where(x=>(group==""||x.Group==group) &&
-                x.Matches(filter)).ToArray();
+            var entries=all.Where(x=>group==""||x.Group==group).ToArray();
             p.Header($"我的书籍，{entries.Length} 本");
             foreach (var e in entries) {
                 var desc=string.Join("，",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读，共 {e.Count} 章":
@@ -127,14 +130,14 @@ static class Screens
                 };
                 if(e.Source!="") options.Add(new("切换书源",()=>SearchBox(p,e.Title,e)));
                 options.Add(new("从书架移除",()=>p.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
-                    Db.Delete(e.Id);p.Refresh();UI.Say("已移除");
+                    RemoveBook(e.Id);p.Refresh();
                 },true),true));
                 p.Add(e.Title,()=>Open("阅读"),desc+"，已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray(),symbol:e.Cover is {Length:>0}?null:"book.closed");
             }
         });
     }
 
-    static Page Detail(Book b) => new("图书详情",p=> {
+    internal static Page Detail(Book b) => new("图书详情",p=> {
         string id=b.Id;
         var e=Db.Shelf().Single(x=>x.Id==id);
         int chapter=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
@@ -160,11 +163,11 @@ static class Screens
         }
         p.Add("阅读时长",null,Duration(e.Seconds),symbol:"clock");
         p.Add("从书架移除",()=>p.Ask("移除此书？","会删除此书在本机的正文、进度和书签，原文件不受影响。","移除",()=>{
-            Db.Delete(id);p.Back();
+            RemoveBook(id);p.Back();
         },true));
     });
-    static string Duration(long seconds) => $"{seconds/60} 分 {seconds%60} 秒";
-    static void Read(Page p,Book book,int c,int r) => p.Work("正在打开章节",async ct=> {
+    internal static string Duration(long seconds) => $"{seconds/60} 分 {seconds%60} 秒";
+    internal static void Read(Page p,Book book,int c,int r) => p.Work("正在打开章节",async ct=> {
         await EnsureChapter(book,c,ct);
         ct.ThrowIfCancellationRequested();
         if(p.NavigationController?.TopViewController==p) p.Push(new Reader(book,c,r));
@@ -194,19 +197,68 @@ static class Screens
         if (Db.Marks(b.Id).Count==0) p.Add("阅读时选择段落即可添加书签");
     });
 
+    static Page HistoryPage()=>new("阅读历史",q=>{
+        var shelfMap=Db.Shelf().ToDictionary(e=>e.Id);
+        var activeItems=shelfMap.Values.Where(e=>e.At.Modified>0)
+            .Select(e=>(Modified:e.At.Modified,Entry:(Entry?)e,Removed:(HistoryItem?)null));
+        var removedItems=Db.History().Where(h=>!shelfMap.ContainsKey(h.Id))
+            .Select(h=>(Modified:h.At.Modified,Entry:(Entry?)null,Removed:(HistoryItem?)h));
+        var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Modified).ToArray();
+        if(merged.Length==0) {
+            q.Add("暂无阅读历史");
+            return;
+        }
+        foreach(var item in merged) {
+            if(item.Entry is {} entry) {
+                q.Add(entry.Title,()=>OpenDetail(q,entry.Id),
+                    DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified).LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds),
+                    symbol:"book.closed");
+            } else if(item.Removed is {} removed) {
+                var h=removed;
+                string time=h.At.Modified>0?DateTimeOffset.FromUnixTimeMilliseconds(h.At.Modified).LocalDateTime.ToString("g")+"，":"";
+                string detail=$"{time}第 {h.At.Chapter+1} 章，已从书架移除 · 轻点恢复";
+                void RestoreBook()=>q.Work($"正在恢复《{h.Title}》",async ct=>{
+                    var src=Db.Sources().FirstOrDefault(s=>s.Url==h.Source);
+                    if(src==null) {
+                        q.Ask("原书源已移除",$"未能找到《{h.Title}》的原书源，是否在当前可用书源中重新搜索？","搜索此书",()=>SearchBox(q,h.Title));
+                        return;
+                    }
+                    var loaded=await Web.Details(new Result(src,h.Title,h.Author,h.Url,h.Intro),ct);
+                    ct.ThrowIfCancellationRequested();
+                    await Storage(db=>{
+                        db.Save(loaded);
+                        int c=Math.Clamp(h.At.Chapter,0,loaded.Chapters.Length-1);
+                        db.Move(loaded.Id,c,Math.Max(0,h.At.Row));
+                        if(h.Seconds>0) db.Count(loaded.Id,h.Seconds);
+                        return true;
+                    },ct);
+                    UI.SuccessHaptic();
+                    q.Refresh();
+                    UI.Say($"已将《{loaded.Title}》恢复到书架");
+                    if(q.NavigationController?.TopViewController==q) q.Push(Detail(loaded));
+                });
+                var options=new Page.Option[] {
+                    new("恢复到书架",RestoreBook),
+                    new("删除此记录",()=>{
+                        Db.DeleteHistory(h.Id);
+                        q.Refresh();
+                        UI.SuccessHaptic();
+                        UI.Say("已删除历史记录");
+                    },true)
+                };
+                q.Add(h.Title,RestoreBook,detail,options:options,symbol:"arrow.counterclockwise.circle");
+            }
+        }
+    });
     public static Page Settings()=>new("设置",p=>{
         p.Add("阅读与听书",()=>p.Push(Preferences()),symbol:"textformat.size");
         p.Add("书源管理",()=>p.Push(Sources()),symbol:"globe");
         p.Add("备份与恢复",()=>p.Push(Backups()),symbol:"externaldrive");
         p.Add("WebDAV 同步",()=>p.Push(Sync()),symbol:"icloud");
-        p.Add("阅读历史",()=>p.Push(new Page("阅读历史",q=> {
-            foreach(var entry in Db.Shelf().Where(e=>e.At.Modified>0))
-                q.Add(entry.Title,()=>OpenDetail(q,entry.Id),DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified)
-                    .LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds),symbol:"book.closed");
-        })),symbol:"clock");
+        p.Add("阅读历史",()=>p.Push(HistoryPage()),symbol:"clock");
         p.Header("使用帮助");
         p.Add("阅读正文时，点按段落打开操作。旁白用户也可以通过转子选择书签和朗读。");
-        p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏可继续，离开正文会停止。");
+        p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏或离开正文页后仍可继续，可通过底部迷你播放器控制朗读或返回正文。");
     });
 
     public static int Option(string key,int count)=>Math.Clamp((int)Prefs.IntForKey(key),0,count-1);
@@ -226,6 +278,13 @@ static class Screens
     static int SpeedIndex=>Math.Clamp(SpeechPercent/5-1,0,Speeds.Length-1);
     public static float Rate=>Speeds[SpeedIndex];
     public static Page Preferences()=>new("阅读与听书",p=> {
+        void MenuChoice(string label,string key,string[] options) {
+            int current=Option(key,options.Length);
+            p.Menu(label,options,current,idx=>{
+                Prefs.SetInt(idx,key);
+                UI.Haptic();
+            });
+        }
         void Choice(string label,string key,string[] options) {
             int current=Option(key,options.Length);
             p.Add(label,()=>p.Push(new Page(label,q=> {
@@ -235,9 +294,9 @@ static class Screens
                 }
             })),options[current]);
         }
-        Choice("正文字号","font",["跟随系统","放大一级","放大两级"]);
-        Choice("阅读背景","paper",["跟随系统","浅色","深色"]);
-        Choice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
+        MenuChoice("正文字号","font",["跟随系统","放大一级","放大两级"]);
+        MenuChoice("阅读背景","paper",["跟随系统","浅色","深色"]);
+        MenuChoice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
         p.Add("朗读速度",()=>p.Push(new Page("朗读速度",q=>{
             for(int v=5;v<=100;v+=5) {
                 int value=v;
@@ -336,61 +395,64 @@ static class Screens
                 foreach(var s in package.Items) q.Add(s.Name,null,(existing.Contains(s.Url)?"已有，":"新增，")+s.Report);
             }));
     }
-    static void CheckAllSources(Page p)
+    static async void CheckAllSources(Page p)
     {
         var all=Db.Sources();
         if(all.Count==0) { p.Notice("暂无书源","请先导入或新建书源。"); return; }
-        long lastPrompt=0;
-        p.Work($"正在检查 {all.Count} 个书源",async ct=>{
-            var results=await Web.CheckAll(all,ct,(done,total)=>{
+        if(p.PresentedViewController!=null) return;
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(300));
+        var sheet=new SourceCheckSheet(all.Count,cts);
+        p.PresentViewController(sheet,UI.Animate,null);
+        UI.Say($"正在检查 {all.Count} 个书源");
+        long lastUi=0;
+        SourceCheck[]? results=null;
+        Exception? failure=null;
+        try {
+            results=await Web.CheckAll(all,cts.Token,(done,total)=>{
                 long now=Environment.TickCount64;
-                if(done==total || now-Volatile.Read(ref lastPrompt)>=300) {
-                    Volatile.Write(ref lastPrompt,now);
-                    p.BeginInvokeOnMainThread(()=>p.UpdateStatus($"正在检查书源（{done}/{total}）"));
+                if(done==total || now-Volatile.Read(ref lastUi)>=120) {
+                    Volatile.Write(ref lastUi,now);
+                    sheet.BeginInvokeOnMainThread(()=>sheet.Update(done,total));
                 }
             });
-            ct.ThrowIfCancellationRequested();
-            var invalid=results.Where(x=>x.Status==SourceStatus.Invalid).ToArray();
-            var review=results.Where(x=>x.Status==SourceStatus.Review).ToArray();
-            int reachable=results.Count(x=>x.Status==SourceStatus.Reachable);
-            int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
-            string summary=$"共 {all.Count} 个书源，入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。"+
-                "\n仅检测入口响应和规则完整性。待复查和已停用的书源不会被批量删除。";
-            if(invalid.Length>0)
-                summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
-            void ConfirmDelete(Page owner) {
-                owner.Ask($"删除全部 {invalid.Length} 个无效书源？",
-                    "范围包括缺少必要规则，或搜索入口和首页均返回 404 或 410 的书源。删除后无法加载对应书籍未缓存的章节。建议先导出备份。","删除",()=>{
-                        int count=Db.RemoveInvalidSources(invalid);
-                        UI.Haptic();
-                        if(owner!=p) owner.Back();
-                        p.Refresh();
-                        UI.Say($"已删除 {count} 个书源");
-                    },true);
-            }
-            p.BeginInvokeOnMainThread(()=>{
-                if(!p.IsViewLoaded || p.View?.Window==null || p.PresentedViewController!=null) return;
-                var alert=UIAlertController.Create("书源可用性检查结果",summary,UIAlertControllerStyle.Alert);
-                if(invalid.Length>0 || review.Length>0) {
-                    alert.AddAction(UIAlertAction.Create("查看检查明细",UIAlertActionStyle.Default,_=>p.Push(new Page("书源检查明细",q=>{
-                        if(invalid.Length>0) {
-                            q.Add($"删除所有无效源（{invalid.Length} 个）",()=>ConfirmDelete(q),symbol:"trash");
-                            q.Header($"无效书源（{invalid.Length} 个）");
-                            foreach(var bad in invalid) q.Add(bad.Source.Name,null,bad.Reason);
-                        }
-                        if(review.Length>0) {
-                            q.Header($"待复查（{review.Length} 个，不会批量删除）");
-                            foreach(var item in review) q.Add(item.Source.Name,null,item.Reason);
-                        }
-                    }))));
-                }
-                if(invalid.Length>0)
-                    alert.AddAction(UIAlertAction.Create($"删除所有无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
-                        _=>p.BeginInvokeOnMainThread(()=>ConfirmDelete(p))));
-                alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Cancel,null));
-                p.PresentViewController(alert,UI.Animate,null);
-            });
-        },timeoutSeconds:180);
+        } catch(OperationCanceledException) {}
+        catch(Exception ex) { failure=ex; }
+
+        async Task DismissSheet() {
+            if(sheet.PresentingViewController!=null) await sheet.DismissViewControllerAsync(UI.Animate);
+        }
+        await DismissSheet();
+        if(cts.IsCancellationRequested) { UI.Say("已取消检查"); return; }
+        if(failure!=null) { p.Notice("检查未完成",failure.Message); return; }
+        if(results==null || !p.IsViewLoaded || p.View?.Window==null || p.PresentedViewController!=null) return;
+
+        var invalid=results.Where(x=>x.Status==SourceStatus.Invalid).ToArray();
+        var review=results.Where(x=>x.Status==SourceStatus.Review).ToArray();
+        int reachable=results.Count(x=>x.Status==SourceStatus.Reachable);
+        int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
+        string summary=$"共 {all.Count} 个书源，入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。"+
+            "\n仅检测入口响应和规则完整性。待复查和已停用的书源不会被批量删除。";
+        if(invalid.Length>0)
+            summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
+        void ConfirmDelete() {
+            p.Ask($"删除全部 {invalid.Length} 个无效书源？",
+                "范围包括缺少必要规则，或搜索入口和首页均返回 404 或 410 的书源。删除后无法加载对应书籍未缓存的章节。建议先导出备份。","删除",()=>{
+                    int count=Db.RemoveInvalidSources(invalid);
+                    UI.SuccessHaptic();
+                    p.Refresh();
+                    UI.Say($"已删除 {count} 个书源");
+                },true);
+        }
+        UI.SuccessHaptic();
+        var alert=UIAlertController.Create("书源可用性检查结果",summary,UIAlertControllerStyle.Alert);
+        var details=results.Where(x=>x.Status!=SourceStatus.Reachable).Concat(results.Where(x=>x.Status==SourceStatus.Reachable)).ToArray();
+        alert.AddAction(UIAlertAction.Create("查看检查明细",UIAlertActionStyle.Default,_=>
+            p.Push(new SourceCheckDetailPage(details,p.Refresh))));
+        if(invalid.Length>0)
+            alert.AddAction(UIAlertAction.Create($"删除所有无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
+                _=>p.BeginInvokeOnMainThread(ConfirmDelete)));
+        alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Cancel,null));
+        p.PresentViewController(alert,UI.Animate,null);
     }
     public static Page Sources()=>new("书源管理",p=>{
         p.Add("从链接导入书源",()=>Link(p),"HTTPS 书源 JSON 直链",symbol:"link");
@@ -425,6 +487,7 @@ static class Screens
                     new("删除书源",()=>p.Ask($"删除书源「{src.Name}」？","尚未缓存的章节将无法加载。","删除",()=>{
                         Db.RemoveSource(src.Url);
                         p.Refresh();
+                        UI.SuccessHaptic();
                         UI.Say($"已删除{src.Name}");
                     },true),true)
                 };
@@ -440,16 +503,21 @@ static class Screens
                             await Web.Test(s,ct);q.Notice("首页可访问","搜索、目录和正文规则需另行验证。");
                         }));
                     }
-                    q.Add("移除书源",()=>q.Ask("移除书源？","尚未缓存的章节将无法加载。","移除",()=>{Db.RemoveSource(s.Url);q.Back();},true));
+                    q.Add("移除书源",()=>q.Ask("移除书源？","尚未缓存的章节将无法加载。","移除",()=>{
+                        Db.RemoveSource(s.Url);
+                        UI.SuccessHaptic();
+                        UI.Say($"已删除{s.Name}");
+                        q.Back();
+                    },true));
                 })),src.Report,options:options);
             }
         }
     });
 
-    static readonly string[] ScopeLabels=["全部","按书名","按作者"];
+    internal static readonly string[] ScopeLabels=["全部","按书名","按作者"];
     static SearchScope CurrentScope=>(SearchScope)Option("searchScope",ScopeLabels.Length);
-    static string ScopeLabel(SearchScope scope)=>ScopeLabels[(int)scope];
-    static string TrimIntro(string intro,int max=72)
+    internal static string ScopeLabel(SearchScope scope)=>ScopeLabels[(int)scope];
+    internal static string TrimIntro(string intro,int max=72)
     {
         var clean=string.Join(" ",intro.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         if(clean.Length<=max) return clean;
@@ -477,7 +545,7 @@ static class Screens
             p.Header(src.Name);
             if(src.Rule("searchUrl")!="") p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name,symbol:"magnifyingglass");
             foreach(var option in src.Categories())
-                p.Add(option.Name,()=>Find(p,[src],"",option.Url,null,SearchScope.All));
+                p.Add(option.Name,()=>p.Push(new OnlineSearchPage(option.Name,[src],"",option.Url,null,SearchScope.All,runImmediately:true)));
         }
     });
     static void SearchBox(Page p,string term="",Entry? previous=null,Source? only=null,string? excludeSourceUrl=null)
@@ -489,17 +557,12 @@ static class Screens
             p.Notice("暂无可搜索的书源",msg);return;
         }
         var scope=only!=null || excludeSourceUrl!=null ? SearchScope.All : CurrentScope;
-        if(!string.IsNullOrWhiteSpace(term) && excludeSourceUrl!=null) {
-            Find(p,sources,term,null,previous,SearchScope.Title);
-            return;
-        }
+        bool immediate=!string.IsNullOrWhiteSpace(term) && excludeSourceUrl!=null;
+        if(immediate) scope=SearchScope.Title;
         string title=only?.Name??"多书源搜索";
-        string scopeNote=scope==SearchScope.All?"":$"，范围：{ScopeLabel(scope)}";
-        p.Input(title,$"联网搜索 {sources.Length} 个书源{scopeNote}，跳过 {all.Length-sources.Length} 个不可用书源",term,q=>{
-            if(q!="") Find(p,sources,q,null,previous,scope);
-        });
+        p.Push(new OnlineSearchPage(title,sources,term,null,previous,scope,runImmediately:immediate));
     }
-    static async Task<Book> SaveToShelf(Book book,Entry? previous,CancellationToken ct)
+    internal static async Task<Book> SaveToShelf(Book book,Entry? previous,CancellationToken ct)
     {
         var existing=Db.Shelf().Any(e=>e.Id==book.Id);
         if(!existing) await Storage(db=>{db.Save(book);return true;},ct);
@@ -513,145 +576,7 @@ static class Screens
         ct.ThrowIfCancellationRequested();
         return existing?await Storage(db=>db.Open(book.Id,false),ct):book;
     }
-    static void Find(Page p,Source[] sources,string q,string? category,Entry? previous,SearchScope initialScope)
-    {
-        bool searching=true;
-        int finished=0;
-        var syncLock=new object();
-        var liveBooks=new List<Result>();
-        var liveErrors=new List<string>();
-        string filter="";
-        SearchScope activeScope=initialScope;
-        Page? results=null;
-        long lastUiRefresh=0;
-        int refreshScheduled=0;
-        void ScheduleRefresh(bool force=false)
-        {
-            if(results==null) return;
-            long now=Environment.TickCount64;
-            if(!force && now-Volatile.Read(ref lastUiRefresh)<350) return;
-            if(Interlocked.Exchange(ref refreshScheduled,1)!=0 && !force) return;
-            results.BeginInvokeOnMainThread(()=>{
-                Volatile.Write(ref lastUiRefresh,Environment.TickCount64);
-                Interlocked.Exchange(ref refreshScheduled,0);
-                results.Refresh();
-            });
-        }
-        results=new Page("搜索结果",list=>{
-            Result[] books;
-            string[] errors;
-            lock(syncLock) { books=liveBooks.ToArray(); errors=liveErrors.ToArray(); }
-            var scoped=books.Where(b=>b.Matches(q,activeScope)).ToArray();
-            var shown=scoped.Where(b=>(b.Source.Name+b.Author+b.Name).Contains(filter,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if(searching) {
-                list.Header(string.IsNullOrEmpty(q)?"正在加载发现内容":$"正在搜索「{q}」");
-                list.Add("正在搜索中",null,$"已完成 {Volatile.Read(ref finished)} / {sources.Length} 个书源，已找到 {shown.Length} 条",loading:true);
-            } else {
-                if(category==null && !string.IsNullOrEmpty(q)) {
-                    list.Add("搜索范围",()=>list.Push(new Page("搜索范围",sp=>{
-                        for(int i=0;i<ScopeLabels.Length;i++) {
-                            int n=i;
-                            sp.Add(ScopeLabels[n],()=>{activeScope=(SearchScope)n;sp.Back();},selected:n==(int)activeScope);
-                        }
-                    })),ScopeLabel(activeScope),symbol:"line.3.horizontal.decrease.circle",adjust:up=>{
-                        int next=Math.Clamp((int)activeScope+(up?1:-1),0,ScopeLabels.Length-1);
-                        if(next==(int)activeScope) return null;
-                        activeScope=(SearchScope)next;
-                        UI.Haptic();
-                        list.BeginInvokeOnMainThread(list.Refresh);
-                        return ScopeLabels[next];
-                    },hint:"上下轻扫切换全部、按书名或按作者");
-                }
-                list.Add("筛选结果",()=>list.Input("筛选结果","按书源或作者筛选",filter,v=>{filter=v;list.Refresh();}),
-                    filter==""?"按书源或作者筛选":filter,symbol:"magnifyingglass");
-                if(errors.Length>0) list.Add($"{errors.Length} 个书源未完成",()=>list.Push(new Page("书源提示",r=>{
-                    foreach(var e in errors) r.Add(e);
-                })),"轻点查看失败原因",symbol:"exclamationmark.triangle");
-                string scopeSuffix=activeScope==SearchScope.All?"":$"，范围：{ScopeLabel(activeScope)}";
-                list.Header($"共 {shown.Length} 条结果{scopeSuffix}");
-                if(shown.Length==0 && books.Length>0 && activeScope!=SearchScope.All)
-                    list.Add("当前搜索范围下无匹配结果",()=>{activeScope=SearchScope.All;list.Refresh();},$"已有 {books.Length} 条总结果，轻点切换为「全部」查看",symbol:"arrow.counterclockwise");
-            }
-            foreach(var hit in shown) {
-                string authorText=string.IsNullOrWhiteSpace(hit.Author)?"作者未知":hit.Author;
-                string introText=string.IsNullOrWhiteSpace(hit.Intro)?"无":TrimIntro(hit.Intro);
-                string desc=$"{authorText} · {hit.Source.Name}\n简介：{introText}";
-                void AddDirect()=>list.Work("正在加入书架",async token=>{
-                    var loaded=await Web.Details(hit,token);
-                    token.ThrowIfCancellationRequested();
-                    bool already=Db.Shelf().Any(e=>e.Id==loaded.Id);
-                    await SaveToShelf(loaded,previous,token);
-                    UI.Haptic();
-                    UI.Say(already?$"《{loaded.Title}》已在书架中":$"已将《{loaded.Title}》加入书架");
-                    list.Notice(already?"已在书架中":"已加入书架",$"《{loaded.Title}》，共 {loaded.Chapters.Length} 章。");
-                });
-                var options=new Page.Option[] {
-                    new("加入书架",AddDirect),
-                    new("查看详情",()=>list.Push(OnlineDetail(hit,previous)))
-                };
-                list.Add(hit.Name,()=>list.Push(OnlineDetail(hit,previous)),desc,options:options,symbol:"book.closed");
-            }
-        });
-        p.Push(results);
-        UIAccessibility.PostNotification(UIAccessibilityPostNotification.ScreenChanged,results.View);
-        results.Work(string.IsNullOrEmpty(q)?"正在加载":$"正在搜索{q}",async ct=>{
-            try {
-                // Reject unsupported syntax before acquiring a network slot.
-                var runnable=new List<Source>(sources.Length);
-                foreach(var s in sources) {
-                    if(category==null && Online.SearchError(s,q) is string preErr) {
-                        lock(syncLock) liveErrors.Add(s.Name+"，"+preErr);
-                        Interlocked.Increment(ref finished);
-                    } else runnable.Add(s);
-                }
-                if(runnable.Count>0) {
-                    const int maxConcurrency=16;
-                    using var gate=new SemaphoreSlim(maxConcurrency);
-                    using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    budget.CancelAfter(TimeSpan.FromSeconds(25));
-                    double perSourceSeconds=Math.Clamp(22.0/Math.Ceiling(runnable.Count/(double)maxConcurrency),5,10);
-                    await Task.WhenAll(runnable.Select(async s=>{
-                        try {
-                            await gate.WaitAsync(budget.Token).ConfigureAwait(false);
-                            try {
-                                using var perSource=CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                                perSource.CancelAfter(TimeSpan.FromSeconds(perSourceSeconds));
-                                var hits=await Web.Search(s,q,perSource.Token,category).ConfigureAwait(false);
-                                if(hits.Length>0) {
-                                    lock(syncLock) liveBooks.AddRange(hits);
-                                    if(!ct.IsCancellationRequested) ScheduleRefresh();
-                                }
-                            } finally {
-                                gate.Release();
-                                int count=Interlocked.Increment(ref finished);
-                                if(!ct.IsCancellationRequested && (count==sources.Length || count%3==0))
-                                    ScheduleRefresh();
-                            }
-                        } catch(Exception ex) when(!ct.IsCancellationRequested) {
-                            lock(syncLock) liveErrors.Add(s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));
-                            ScheduleRefresh();
-                        }
-                    })).ConfigureAwait(false);
-                }
-                ct.ThrowIfCancellationRequested();
-                searching=false;
-                results.BeginInvokeOnMainThread(()=>{
-                    results.Refresh();
-                    if(ct.IsCancellationRequested || results.NavigationController?.TopViewController!=results ||
-                       results.View?.Window==null) return;
-                    int matched;
-                    lock(syncLock) matched=liveBooks.Count(b=>b.Matches(q,activeScope));
-                    UI.Say($"搜索完成，找到 {matched} 条结果");
-                    if(UIAccessibility.IsVoiceOverRunning && results.HasRows) results.FocusFirst();
-                });
-            } catch(OperationCanceledException) {
-                searching=false;
-                results.BeginInvokeOnMainThread(results.Refresh);
-                throw;
-            }
-        },streamingSearch:true);
-    }
-    static Page OnlineDetail(Result hit,Entry? previous)
+    internal static Page OnlineDetail(Result hit,Entry? previous)
     {
         Book? loaded=null;
         string? loadError=null;
@@ -708,7 +633,7 @@ static class Screens
                 } else {
                     p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{
                         await SaveToShelf(book,previous,ct);
-                        UI.Haptic();
+                        UI.SuccessHaptic();
                         p.Refresh();
                         UI.Say($"已将《{book.Title}》加入书架");
                     }),$"共 {book.Chapters.Length} 章，加入后可在书架阅读",symbol:"plus.circle.fill");

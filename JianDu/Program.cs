@@ -9,7 +9,7 @@ UIApplication.Main(args,null,typeof(App));
 [Register("App")]
 public class App : UIApplicationDelegate
 {
-    public override bool AccessibilityPerformMagicTap()=>State.MagicTap?.Invoke()??false;
+    public override bool AccessibilityPerformMagicTap()=>State.MagicTap?.Invoke()??AudioPlayer.Shared.PerformMagicTap();
     public override UISceneConfiguration GetConfiguration(UIApplication app, UISceneSession session,
         UISceneConnectionOptions options) => new("Reader", session.Role) {
         DelegateClass = new ObjCRuntime.Class(typeof(ReaderScene))
@@ -33,7 +33,7 @@ public class ReaderScene : UIWindowSceneDelegate
                 State.Db.Save(Book.Sample);
                 State.Prefs.SetBool(true,"initialized");
             }
-            var tabs = new UITabBarController();
+            var tabs = new RootTabController();
             UINavigationController Tab(Page page,string icon) {
                 var nav=new UINavigationController(page) {
                     TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon),0)
@@ -41,8 +41,8 @@ public class ReaderScene : UIWindowSceneDelegate
                 nav.NavigationBar.PrefersLargeTitles=true;
                 return nav;
             }
-            tabs.ViewControllers = [Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"safari"),
-                                    Tab(Screens.Settings(),"gearshape")];
+            tabs.AttachNavigationControllers([Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"safari"),
+                                              Tab(Screens.Settings(),"gearshape")]);
             Window.RootViewController = tabs;
         } catch (Exception ex) {
             Window.RootViewController = new UINavigationController(new Page("书库无法打开",p=>

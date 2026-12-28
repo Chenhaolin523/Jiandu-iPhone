@@ -184,6 +184,21 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
             return new(s,SourceStatus.Review,reason);
         }
     }
+    public async Task<SourceCheck> CheckOne(Source s,CancellationToken token)
+    {
+        try {
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            return await Probe(s,timeout.Token).ConfigureAwait(false);
+        } catch(OperationCanceledException) when(!token.IsCancellationRequested) {
+            return new(s,SourceStatus.Review,"连接超时");
+        } catch(HttpRequestException ex) {
+            string reason=ex.StatusCode is {} code?$"HTTP {(int)code}":"网络连接失败";
+            return new(s,SourceStatus.Review,reason);
+        } catch(Exception ex) when(ex is not OperationCanceledException) {
+            return new(s,SourceStatus.Review,ex.Message);
+        }
+    }
     public async Task<SourceCheck[]> CheckAll(IReadOnlyList<Source> sources,CancellationToken token,Action<int,int>? onProgress=null)
     {
         token.ThrowIfCancellationRequested();
@@ -191,19 +206,7 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         int done=0;
         await Parallel.ForEachAsync(Enumerable.Range(0,sources.Count),
             new ParallelOptions {MaxDegreeOfParallelism=16,CancellationToken=token},async (i,ct)=>{
-                var s=sources[i];
-                try {
-                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(8));
-                    results[i]=await Probe(s,timeout.Token).ConfigureAwait(false);
-                } catch(OperationCanceledException) when(!ct.IsCancellationRequested) {
-                    results[i]=new(s,SourceStatus.Review,"连接超时");
-                } catch(HttpRequestException ex) {
-                    string reason=ex.StatusCode is {} code?$"HTTP {(int)code}":"网络连接失败";
-                    results[i]=new(s,SourceStatus.Review,reason);
-                } catch(Exception ex) when(ex is not OperationCanceledException) {
-                    results[i]=new(s,SourceStatus.Review,ex.Message);
-                }
+                results[i]=await CheckOne(sources[i],ct).ConfigureAwait(false);
                 onProgress?.Invoke(Interlocked.Increment(ref done),sources.Count);
             }).ConfigureAwait(false);
         return results;

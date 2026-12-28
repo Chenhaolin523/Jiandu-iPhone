@@ -7,20 +7,19 @@ using static State;
 partial class Reader : UITableViewController
 {
     readonly Book book;
-    AVSpeechSynthesizer? synth;
     readonly UIBarButtonItem play;
     readonly List<NSObject> observers=[];
     readonly HashSet<(int Chapter,int Row)> marked=[];
-    AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep,focusCommit;
+    NSTimer? focusCommit;
     int chapter,row;
     long started;
-    bool active,paused;
+    bool active;
     bool reflowing;
     double priorWidth;
     readonly UIBarButtonItem previous,next,more;
     UIAccessibilityCustomRotor? bookmarkRotor;
+    internal string BookId => book.Id;
     string[] Lines=>book.Chapters[chapter].Paragraphs;
     bool Paged=>Screens.Option("mode",2)==1 && !UI.Large && !UIAccessibility.IsSwitchControlRunning;
     void Arrange()
@@ -69,11 +68,15 @@ partial class Reader : UITableViewController
             UIBarButtonItemStyle.Plain,(_,_)=>run()){AccessibilityLabel=label,Width=44};
         previous=Tool("backward.end","上一章",()=>Change(chapter-1,0));
         next=Tool("forward.end","下一章",()=>Change(chapter+1,0));
-        more=Tool("ellipsis.circle","更多",Menu);
+        // Standard expandable pull-up toolbar button (UIMenu pops up from the bottom-right control).
+        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
+            AccessibilityLabel="更多",
+            Width=44,
+            AccessibilityHint="展开章节导航、书签、阅读和听书设置",
+            AccessibilityIdentifier="reader.more"
+        };
         previous.AccessibilityIdentifier="reader.previous";
         next.AccessibilityIdentifier="reader.next";
-        more.AccessibilityHint="章节导航、书签、阅读和听书设置";
-        more.AccessibilityIdentifier="reader.more";
     }
     void Choose(Page p,int c,int r)
     {
@@ -121,7 +124,6 @@ partial class Reader : UITableViewController
         TableView.RowHeight=UITableView.AutomaticDimension;
         TableView.PagingEnabled=false;
         UpdatePage();
-        measuredRate=0;
     }
     void UpdatePage()
     {
@@ -145,18 +147,18 @@ partial class Reader : UITableViewController
         active=true;
         if(NavigationController?.InteractivePopGestureRecognizer is {} back)
             swipeRight?.RequireGestureRecognizerToFail(back);
-        ObserveAudio();
+        AttachAudio();
         State.MagicTap=PerformMagicTap;
         started=Environment.TickCount64;
         Save(row,true);
-        Reveal(true);
+        Reveal(!IsPlayingThisBook);
         Nearby(chapter);
         var nc=NSNotificationCenter.DefaultCenter;
         observers.Add(UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>Reflow()));
         observers.Add(nc.AddObserver(UIView.SwitchControlStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.ElementFocusedNotification,n=>{
-            if(reflowing || speaking || loading!=null || !active) return;
+            if(reflowing || IsPlayingThisBook || loading!=null || !active) return;
             var item=n.UserInfo?[UIView.FocusedElementKey];
             if(item is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} path)
                 ScheduleFocus(path.Section,path.Row);
@@ -170,17 +172,18 @@ partial class Reader : UITableViewController
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
             started=Environment.TickCount64;
-            if(speaking && !Expired()) Reveal(false);
+            if(IsPlayingThisBook) Reveal(false);
         }));
     }
     public override void ViewWillDisappear(bool animated)
     {
         active=false;
         State.MagicTap=null;
+        DetachAudio();
         CancelPendingFocus();
         loading?.Cancel();
         lifetime.Cancel();
-        Stop();
+        // Keep background playback running after leaving the reader; controlled via the bottom mini player.
         RecordTime();
         foreach(var obs in observers) {NSNotificationCenter.DefaultCenter.RemoveObserver(obs);obs.Dispose();}
         observers.Clear();
@@ -196,7 +199,10 @@ partial class Reader : UITableViewController
         CancelPendingFocus();
         focusCommit=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(800),_=>{
             focusCommit=null;
-            if(active && !speaking && loading==null && !reflowing) SelectPosition(targetChapter,targetRow);
+            if(active && !IsPlayingThisBook && loading==null && !reflowing) {
+                SelectPosition(targetChapter,targetRow);
+                Db.RecordHistory(book,chapter,row);
+            }
         });
     }
     void RecordTime()
@@ -238,10 +244,11 @@ partial class Reader : UITableViewController
     public void DragEnd(UIScrollView view,bool decelerate) { if(!decelerate) RememberScroll(); }
     void RememberScroll()
     {
-        if(active && !speaking && !UIAccessibility.IsVoiceOverRunning &&
+        if(active && !IsPlayingThisBook && !UIAccessibility.IsVoiceOverRunning &&
             TableView.IndexPathsForVisibleRows is {Length:>0} paths) {
             var first=paths.OrderBy(p=>p.Section).ThenBy(p=>p.Row).First();
             SelectPosition(first.Section,first.Row);
+            Db.RecordHistory(book,chapter,row);
         }
     }
 
@@ -339,35 +346,45 @@ partial class Reader : UITableViewController
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,false);
-        Stop();
+        if(IsPlayingThisBook) Pause();
         int n=path.Row,c=path.Section;
         if(!ready.Contains(c)) {Change(c,0);return;}
         SelectPosition(c,n,true);
+        Db.RecordHistory(book,chapter,row);
         var alert=UIAlertController.Create($"第 {n+1} 段",null,UIAlertControllerStyle.Alert);
         alert.AddAction(UIAlertAction.Create(marked.Contains((c,n))?"删除书签":"添加书签",UIAlertActionStyle.Default,_=>Bookmark(c,n)));
         alert.AddAction(UIAlertAction.Create("从本段朗读",UIAlertActionStyle.Default,_=>Start(n)));
         alert.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
         PresentViewController(alert,UI.Animate,null);
     }
-    void Menu()
+    UIMenu BuildMoreMenu()=>UIMenu.Create("",[UIDeferredMenuElement.CreateUncached(completion=>completion(BuildMoreActions()))]);
+    UIMenuElement[] BuildMoreActions()
     {
         int selected=row;
-        var alert=UIAlertController.Create("阅读操作",$"第 {chapter+1} 章，共 {book.Chapters.Length} 章。第 {row+1} 段。",UIAlertControllerStyle.Alert);
-        void Add(string title,Action run)=>alert.AddAction(UIAlertAction.Create(title,UIAlertActionStyle.Default,_=>BeginInvokeOnMainThread(run)));
-        if(chapter>0) Add("上一章",()=>Change(chapter-1,0));
-        if(chapter+1<book.Chapters.Length) Add("下一章",()=>Change(chapter+1,0));
-        Add("跳到指定段落",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
+        var items=new List<UIMenuElement>();
+        UIAction Item(string title,string symbol,Action run,bool destructive=false) {
+            var act=UIAction.Create(title,UIImage.GetSystemImage(symbol),null,_=>BeginInvokeOnMainThread(run));
+            if(destructive) act.Attributes=UIMenuElementAttributes.Destructive;
+            return act;
+        }
+        if(chapter>0) items.Add(Item("上一章","backward.end",()=>Change(chapter-1,0)));
+        if(chapter+1<book.Chapters.Length) items.Add(Item("下一章","forward.end",()=>Change(chapter+1,0)));
+        items.Add(Item("跳到指定段落","number",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
             if(!int.TryParse(text,out int target) || target<1 || target>Lines.Length) {
                 this.Notice("段落编号超出范围",$"可输入 1 到 {Lines.Length}"); return;
             }
-            Stop(); SelectPosition(chapter,target-1,true);Reveal(true);
-        }));
-        Add("查看书签",()=>this.Push(Screens.Marks(book,Choose)));
-        Add(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",()=>Bookmark(chapter,selected));
-        Add("阅读与听书设置",()=>this.Push(Screens.Preferences()));
-        if(speaking) Add("停止朗读",Stop);
-        alert.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
-        PresentViewController(alert,UI.Animate,null);
+            if(IsPlayingThisBook) Pause();
+            SelectPosition(chapter,target-1,true);
+            AudioPlayer.Shared.SyncPosition(book,chapter,row,0);
+            Db.RecordHistory(book,chapter,row);
+            Reveal(true);
+        })));
+        items.Add(Item("查看书签","bookmark",()=>this.Push(Screens.Marks(book,Choose))));
+        items.Add(Item(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",
+            marked.Contains((chapter,selected))?"bookmark.slash":"bookmark.fill",()=>Bookmark(chapter,selected)));
+        items.Add(Item("阅读与听书设置","textformat.size",()=>this.Push(Screens.Preferences())));
+        if(speaking) items.Add(Item("停止朗读","stop.circle",Stop,destructive:true));
+        return items.ToArray();
     }
     async void Change(int c,int n,bool listening=false)
     {
@@ -376,19 +393,21 @@ partial class Reader : UITableViewController
             this.Notice(c<0?"已是第一章":"已是最后一章");return;
         }
         if(loading!=null) {UI.Say("正在加载章节");return;}
-        if(!listening) Stop();
+        if(IsPlayingThisBook || listening) {
+            AudioPlayer.Shared.JumpChapter(c,listening:true);
+            return;
+        }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         try {
-            if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0 && !listening) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
+            if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
             await LoadSection(c,task.Token);
-            if(!active || task.IsCancellationRequested || (listening && !speaking)) return;
-            if(listening && Expired()) return;
+            if(!active || task.IsCancellationRequested) return;
             SelectPosition(c,n,true);
-            if(!listening) Reveal(true);
-            if(listening && !paused) Speak(n,first:true,announceChapter:true);
+            AudioPlayer.Shared.SyncPosition(book,chapter,row,0);
+            Db.RecordHistory(book,chapter,row);
+            Reveal(true);
         } catch(Exception ex) {
-            Stop();
             if(active) this.Notice("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);
         } finally { loading=null;NavigationItem.Prompt=null; }
     }

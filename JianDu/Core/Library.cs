@@ -11,6 +11,7 @@ public record Entry(string Id, string Title, string Author, string Group, int Co
     public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
         Author.Contains(query,StringComparison.OrdinalIgnoreCase);
 }
+public record HistoryItem(string Id, string Title, string Author, string Source, string Url, string Intro, int Count, Position At, long Seconds);
 public record Progress(string Id, Position At, Mark[] Marks);
 public record Snapshot(int Version, Progress[] Books);
 [JsonSerializable(typeof(Book))]
@@ -34,6 +35,10 @@ public sealed class Library : IDisposable
         CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
+        CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,title TEXT NOT NULL,author TEXT NOT NULL,
+          source TEXT NOT NULL,url TEXT NOT NULL,intro TEXT NOT NULL DEFAULT '',count INTEGER NOT NULL DEFAULT 0,
+          chapter INTEGER NOT NULL DEFAULT 0,rownum INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0,
+          seconds INTEGER NOT NULL DEFAULT 0);
         """);
     }
 
@@ -159,8 +164,36 @@ public sealed class Library : IDisposable
     }
     public void Group(string id,string group) => Run("UPDATE books SET grp=@p1 WHERE id=@p0",id,group.Trim());
     public void Move(string id,int chapter,int row) => Set(id,new(chapter,row,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
-    void Set(string id, Position p) => Run("UPDATE books SET chapter=@p1,rownum=@p2,modified=@p3 WHERE id=@p0",id,p.Chapter,p.Row,p.Modified);
-    public void Count(string id,long seconds) => Run("UPDATE books SET seconds=seconds+@p1 WHERE id=@p0",id,Math.Max(0,seconds));
+    void Set(string id, Position p)
+    {
+        Run("UPDATE books SET chapter=@p1,rownum=@p2,modified=@p3 WHERE id=@p0",id,p.Chapter,p.Row,p.Modified);
+        Run("UPDATE history SET chapter=@p1,rownum=@p2,modified=@p3 WHERE id=@p0",id,p.Chapter,p.Row,p.Modified);
+    }
+    public void Count(string id,long seconds)
+    {
+        long delta=Math.Max(0,seconds);
+        Run("UPDATE books SET seconds=seconds+@p1 WHERE id=@p0",id,delta);
+        Run("UPDATE history SET seconds=seconds+@p1 WHERE id=@p0",id,delta);
+    }
+    public void RecordHistory(Book book,int chapter,int row)
+    {
+        if(string.IsNullOrWhiteSpace(book.Source) || string.IsNullOrWhiteSpace(book.Url)) return;
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long currentSeconds=Rows("SELECT seconds FROM books WHERE id=@p0",r=>r.GetInt64(0),book.Id).SingleOrDefault();
+        Run("""
+            INSERT INTO history(id,title,author,source,url,intro,count,chapter,rownum,modified,seconds)
+            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10)
+            ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,source=excluded.source,
+            url=excluded.url,intro=excluded.intro,count=excluded.count,chapter=excluded.chapter,
+            rownum=excluded.rownum,modified=excluded.modified,seconds=max(history.seconds,excluded.seconds)
+            """,book.Id,book.Title,book.Author,book.Source,book.Url,book.Intro,book.Chapters.Length,
+            Math.Max(0,chapter),Math.Max(0,row),now,currentSeconds);
+    }
+    public List<HistoryItem> History() => Rows(
+        "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds FROM history ORDER BY modified DESC,title",
+        r=>new HistoryItem(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
+            r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10)));
+    public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
     public void Add(string id,Mark m) => Run("INSERT OR IGNORE INTO marks VALUES(@p0,@p1,@p2,@p3)",id,m.Chapter,m.Row,m.Label);
     public void Remove(string id,Mark m) => Run("DELETE FROM marks WHERE id=@p0 AND chapter=@p1 AND rownum=@p2",id,m.Chapter,m.Row);
     public List<Mark> Marks(string id) => Rows("SELECT chapter,rownum,label FROM marks WHERE id=@p0 ORDER BY chapter,rownum",

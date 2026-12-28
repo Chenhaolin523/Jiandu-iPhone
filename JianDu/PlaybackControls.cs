@@ -55,9 +55,6 @@ partial class Reader
     static readonly string[] Short=["15秒","30秒","60秒","句子","段落","章节","书签"];
     Jump Unit=>(Jump)Screens.Option("jump",Choices.Length);
     int offset;
-    double measuredRate;
-    long sampleTime;
-    int sampleOffset,utteranceOrigin;
     void SetPlayTitle(string title)
     {
         playButton.SetTitle(title,UIControlState.Normal);
@@ -76,12 +73,21 @@ partial class Reader
         SetPlayTitle("播放");
         ClearPlayValue();
         playButton.Adjust=forward=>{
-            if(!active || loading!=null || interrupted) return;
+            if(!active || loading!=null || AudioPlayer.Shared.IsBusy || AudioPlayer.Shared.Interrupted) return;
             AcknowledgePlayAdjust();
             Seek(forward);
         };
         playButton.MagicTap=PerformMagicTap;
         playButton.TouchUpInside+=(_,_)=>Toggle();
+        // Visual (non-VoiceOver) vertical swipe gestures mirror the VoiceOver fast-forward/rewind behavior.
+        var swipeUp=new UISwipeGestureRecognizer(()=>{
+            if(active) Seek(true);
+        }) {Direction=UISwipeGestureRecognizerDirection.Up};
+        var swipeDown=new UISwipeGestureRecognizer(()=>{
+            if(active) Seek(false);
+        }) {Direction=UISwipeGestureRecognizerDirection.Down};
+        playButton.AddGestureRecognizer(swipeUp);
+        playButton.AddGestureRecognizer(swipeDown);
         playButton.AccessibilityIdentifier="reader.speech";
         playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
         distanceButton.AccessibilityIdentifier="reader.jump";
@@ -117,91 +123,55 @@ partial class Reader
             UIAction.Create("快进 · "+label,UIImage.GetSystemImage("goforward"),null,_=>Seek(true)),
             UIMenu.Create("",null,UIMenuIdentifier.None,UIMenuOptions.DisplayInline,choices)
         });
-        if(ownsSession) RemoteDistance();
-    }
-    // iOS Lock Screen and Control Center treat skip-interval and next/previous track as mutually exclusive.
-    void RemoteDistance()
-    {
-        var remote=MPRemoteCommandCenter.Shared;
-        bool timed=Unit.Seconds()>0;
-        foreach(var command in new[]{remote.SkipForwardCommand,remote.SkipBackwardCommand}) {
-            command.Enabled=timed;
-            if(timed) command.PreferredIntervals=[Unit.Seconds()];
-        }
-        remote.NextTrackCommand.Enabled=!timed;
-        remote.PreviousTrackCommand.Enabled=!timed;
-    }
-    void Track(long sid,Foundation.NSRange range,AVFoundation.AVSpeechUtterance u)
-    {
-        if(sid!=speechSession || current?.Handle!=u.Handle || paused || needsRestart || loading!=null) return;
-        int pos=(int)range.Location+utteranceOrigin;
-        if(pos<0 || pos>=Lines[row].Length) return;
-        offset=pos;
-        long now=Environment.TickCount64;
-        if(sampleTime!=0 && pos>sampleOffset && now-sampleTime>1000) {
-            double speed=ReadingNavigation.Length(Lines[row].AsSpan(sampleOffset,pos-sampleOffset))*1000/(now-sampleTime);
-            if(speed is >=1 and <=40) measuredRate=measuredRate==0?speed:measuredRate*.7+speed*.3;
-            sampleTime=0;
-        }
-        if(sampleTime==0) {sampleTime=now;sampleOffset=pos;}
+        AudioPlayer.Shared.UpdateRemoteDistance();
     }
     async void Seek(bool forward)
     {
-        if(!active || loading!=null || interrupted) return;
+        if(!active || loading!=null) return;
+        if(IsAudioBook && AudioPlayer.Shared.Speaking) {
+            AudioPlayer.Shared.Seek(forward,async (c,ct)=>{
+                await LoadSection(c,ct);
+                return book.Chapters[c].Paragraphs;
+            });
+            return;
+        }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         var unit=Unit;
         var from=new Cursor(chapter,row,offset);
-        bool playing=speaking;
-        bool moved=false,chapterChanged=false;
-        // Do not let the old queue advance while an uncached destination loads.
-        // A failed or out-of-range seek resumes from the captured position.
-        void SuspendQueue() {
-            if(!playing || needsRestart || !speaking) return;
-            needsRestart=true;
-            ResetSynth();
-        }
         try {
             async Task<string[]> Load(int c) {
-                if(!ready.Contains(c)) SuspendQueue();
                 await LoadSection(c,task.Token);
                 return book.Chapters[c].Paragraphs;
             }
             var target=await ReadingNavigation.Move(from,unit,forward,book.Chapters.Length,Load,
-                unit==Jump.Bookmark?Db.Marks(book.Id):[],measuredRate>0?measuredRate:5.5*Screens.Rate/.5,task.Token);
+                unit==Jump.Bookmark?Db.Marks(book.Id):[],AudioPlayer.Shared.EstimatedRate,task.Token);
             if(target is not {} to) {
-                if(!playing || paused) {
-                    string edge=unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首";
-                    BeginInvokeOnMainThread(()=>UI.Say(edge));
-                }
+                string edge=unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首";
+                BeginInvokeOnMainThread(()=>UI.Say(edge));
                 return;
             }
             await Load(to.Chapter);
             if(!active || task.IsCancellationRequested) return;
-            SuspendQueue();
-            chapterChanged=to.Chapter!=from.Chapter;
+            bool chapterChanged=to.Chapter!=from.Chapter;
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
-            moved=true;
-            // Keep VoiceOver on the adjustable control for successive jumps.
+            AudioPlayer.Shared.SyncPosition(book,chapter,row,offset);
+            Db.RecordHistory(book,chapter,row);
             Reveal(false);
             Haptic();
-            if(!playing || paused) {
-                string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
-                string spoken=string.IsNullOrWhiteSpace(sentence)?Lines[row]:sentence;
-                if(chapterChanged) spoken=book.Chapters[chapter].Title+"。"+spoken;
-                var position=new Cursor(chapter,row,offset);
-                BeginInvokeOnMainThread(()=>{
-                    if(active && (!speaking || paused) && new Cursor(chapter,row,offset)==position) UI.Say(spoken);
-                });
-            }
+            string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
+            string spoken=string.IsNullOrWhiteSpace(sentence)?Lines[row]:sentence;
+            if(chapterChanged) spoken=book.Chapters[chapter].Title+"。"+spoken;
+            var position=new Cursor(chapter,row,offset);
+            BeginInvokeOnMainThread(()=>{
+                if(active && !IsPlayingThisBook && new Cursor(chapter,row,offset)==position) UI.Say(spoken);
+            });
         } catch(Exception ex) {
             if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);
             else if(active) BeginInvokeOnMainThread(()=>UI.Say("跳转已超时"));
         } finally {
             loading=null;
-            if(playing && speaking && needsRestart && !paused && active)
-                Speak(row,first:false,announceChapter:moved && chapterChanged,startAt:offset);
         }
     }
 }
