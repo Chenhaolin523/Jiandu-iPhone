@@ -438,17 +438,32 @@ static class Screens
         var review=results.Where(x=>x.Status==SourceStatus.Review).ToArray();
         int reachable=results.Count(x=>x.Status==SourceStatus.Reachable);
         int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
-        string summary=$"共 {all.Count} 个书源，入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。"+
-            "\n仅检测入口响应和规则完整性。清理无效源会保留待复查和已停用的书源。";
-        if(invalid.Length>0)
+        string summary=$"共 {all.Count} 个书源：入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。";
+        if(invalid.Length>0) {
+            summary+="\n仅检测入口响应和规则完整性。点按「清理无效源」将删除无效书源，并保留可访问、待复查和已停用的书源。";
             summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
-        void ConfirmDelete() {
-            p.Ask($"删除全部 {invalid.Length} 个无效书源？",
-                "范围包括缺少必要规则，或搜索入口和首页均返回 404 或 410 的书源。删除后无法加载对应书籍未缓存的章节。建议先导出备份。","删除",()=>{
+        } else if(review.Length>0) {
+            summary+="\n未发现可自动判定的无效书源；有书源因超时、风控或格式限制归入「待复查」，可点按「清理待复查书源」统一删除，或进入明细逐条核查。";
+            summary+="\n\n"+string.Join("\n",review.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
+        } else {
+            summary+="\n所有已启用书源均检测正常，无需清理。";
+        }
+        void ConfirmDeleteInvalid() {
+            p.Ask($"清理全部 {invalid.Length} 个无效书源？",
+                "范围包括缺少必要规则，或搜索入口和首页均返回 404 或 410 的书源。删除后无法加载对应书籍未缓存的章节。建议先导出备份。","清理无效源",()=>{
                     int count=Db.RemoveInvalidSources(invalid);
                     UI.SuccessHaptic();
                     p.Refresh();
-                    UI.Say($"已删除 {count} 个书源");
+                    UI.Say($"已清理 {count} 个无效书源");
+                },true);
+        }
+        void ConfirmDeleteReview() {
+            p.Ask($"清理全部 {review.Length} 个待复查书源？",
+                "这些书源可能因临时超时、限流、登录或格式限制未能通过检测。删除后无法加载对应书籍未缓存的章节。建议先查看检查明细或导出备份。","清理待复查书源",()=>{
+                    int count=Db.RemoveCheckedSources(review);
+                    UI.SuccessHaptic();
+                    p.Refresh();
+                    UI.Say($"已清理 {count} 个待复查书源");
                 },true);
         }
         UI.SuccessHaptic();
@@ -457,8 +472,11 @@ static class Screens
         alert.AddAction(UIAlertAction.Create("查看检查明细",UIAlertActionStyle.Default,_=>
             p.Push(new SourceCheckDetailPage(details,p.Refresh))));
         if(invalid.Length>0)
-            alert.AddAction(UIAlertAction.Create($"删除所有无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
-                _=>p.BeginInvokeOnMainThread(ConfirmDelete)));
+            alert.AddAction(UIAlertAction.Create($"清理无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
+                _=>p.BeginInvokeOnMainThread(ConfirmDeleteInvalid)));
+        else if(review.Length>0)
+            alert.AddAction(UIAlertAction.Create($"清理待复查书源（{review.Length} 个）",UIAlertActionStyle.Destructive,
+                _=>p.BeginInvokeOnMainThread(ConfirmDeleteReview)));
         alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Cancel,null));
         p.PresentViewController(alert,UI.Animate,null);
     }

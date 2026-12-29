@@ -52,15 +52,26 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                 SearchBarStyle=UISearchBarStyle.Minimal,
                 Delegate=this
             };
+            searchBar.AccessibilityLabel="搜索书源";
             searchBar.AccessibilityIdentifier="discover.searchbar";
+            searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
             UI.ConfigureSearch(NavigationItem,searchBar,()=>CancelButtonClicked(searchBar));
         }
         runOnAppear=runImmediately;
     }
 
+    public override bool AccessibilityPerformEscape()
+    {
+        searchBar?.ResignFirstResponder();
+        activeTask?.Cancel();
+        NavigationController?.PopViewController(UI.Animate);
+        return true;
+    }
+
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
+        TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
         Rebuild();
     }

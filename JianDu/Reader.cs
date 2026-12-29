@@ -13,7 +13,7 @@ partial class Reader : UITableViewController
     CancellationTokenSource? loading;
     int? requestedChapter;
     int StepOrigin=>requestedChapter ?? (speaking ? AudioPlayer.Shared.ChapterTarget : chapter);
-    NSTimer? focusCommit;
+    NSTimer? focusCommit,chapterAnnounce;
     int chapter,row;
     long started;
     bool active,commitReadingPosition;
@@ -187,6 +187,7 @@ partial class Reader : UITableViewController
         State.MagicTap=null;
         DetachAudio();
         CancelPendingFocus();
+        CancelChapterAnnounce();
         loading?.Cancel();
         lifetime.Cancel();
         // Keep background playback running after leaving the reader; controlled via the bottom mini player.
@@ -198,6 +199,24 @@ partial class Reader : UITableViewController
     void CancelPendingFocus()
     {
         focusCommit?.Invalidate();focusCommit?.Dispose();focusCommit=null;
+    }
+    void CancelChapterAnnounce()
+    {
+        chapterAnnounce?.Invalidate();chapterAnnounce?.Dispose();chapterAnnounce=null;
+    }
+    // Announce chapter switches on a fresh run-loop turn after UIKit finishes ScrollToRow / bar button updates
+    // so VoiceOver never drops the announcement while keeping focus pinned on Previous/Next Chapter.
+    void AnnounceChapterSwitch(int targetChapter)
+    {
+        CancelChapterAnnounce();
+        chapterAnnounce=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(120),_=>{
+            chapterAnnounce=null;
+            if(!active || IsPlayingThisBook || chapter!=targetChapter) return;
+            string title=book.Chapters[chapter].Title;
+            if(chapter==0) title+="，已是第一章";
+            else if(chapter+1==book.Chapters.Length) title+="，已是最后一章";
+            UI.Say(title);
+        });
     }
     // Debounce VoiceOver paragraph focus so brushing cells on the way to the Play toolbar never skips opening lines.
     void ScheduleFocus(int targetChapter,int targetRow)
@@ -270,24 +289,50 @@ partial class Reader : UITableViewController
         }
     }
 
+    sealed class ChapterHeaderView : UITableViewHeaderFooterView
+    {
+        readonly UILabel label=new() {
+            Lines=0,
+            LineBreakMode=UILineBreakMode.WordWrap,
+            AdjustsFontForContentSizeCategory=true,
+            TextColor=UIColor.Label,
+            IsAccessibilityElement=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        public ChapterHeaderView(NSString reuse) : base(reuse)
+        {
+            IsAccessibilityElement=true;
+            AccessibilityTraits=UIAccessibilityTrait.Header;
+            AccessibilityIdentifier="reader.chapterTitle";
+            ContentView.AddSubview(label);
+            var g=ContentView.LayoutMarginsGuide;
+            NSLayoutConstraint.ActivateConstraints([
+                label.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
+                label.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
+                label.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,22),
+                label.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-10)
+            ]);
+        }
+        public void Configure(string title,nint section)
+        {
+            Tag=section;
+            var headingFont=UIFont.PreferredTitle2 ?? UI.BodyFont;
+            if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
+                UIFont.FromDescriptor(bold,0) is {} weighted)
+                headingFont=weighted;
+            label.Font=headingFont;
+            label.Text=title;
+            IsAccessibilityElement=true;
+            AccessibilityTraits=UIAccessibilityTrait.Header;
+            AccessibilityLabel=title;
+            AccessibilityIdentifier="reader.chapterTitle";
+        }
+    }
     public override UIView GetViewForHeader(UITableView table,nint section)
     {
-        var header=table.DequeueReusableHeaderFooterView("chapter") ?? new UITableViewHeaderFooterView(new NSString("chapter"));
-        var title=book.Chapters[section].Title;
-        header.Tag=section;
-        var content=UI.Text(title);
-        content.TextProperties.Color=UIColor.Label;
-        var headingFont=UIFont.PreferredTitle2 ?? UI.BodyFont;
-        if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-            UIFont.FromDescriptor(bold,0) is {} weighted)
-            headingFont=weighted;
-        content.TextProperties.Font=headingFont;
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(24,UI.Large?12:20,12,UI.Large?12:20);
-        header.ContentConfiguration=content;
-        header.IsAccessibilityElement=true;
-        header.AccessibilityLabel=title;
-        header.AccessibilityTraits=UIAccessibilityTrait.Header;
-        header.AccessibilityIdentifier="reader.chapterTitle";
+        var header=table.DequeueReusableHeaderFooterView("chapter") as ChapterHeaderView
+            ?? new ChapterHeaderView(new NSString("chapter"));
+        header.Configure(book.Chapters[section].Title,section);
         return header;
     }
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
@@ -315,6 +360,7 @@ partial class Reader : UITableViewController
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(10,UI.Large?12:20,10,UI.Large?12:20);
         cell.ContentConfiguration=content;
         cell.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
+        cell.PreservesSuperviewLayoutMargins=true;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityIdentifier=$"reader.chapter.{c}.paragraph.{n}";
         cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
@@ -366,6 +412,37 @@ partial class Reader : UITableViewController
         alert.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
         PresentViewController(alert,UI.Animate,null);
     }
+    void OpenBookSearch()
+    {
+        if(!active || PresentedViewController!=null) return;
+        PresentViewController(BookSearchSheet.Create(book,JumpToSearchMatch),UI.Animate,null);
+    }
+    async void JumpToSearchMatch(int targetChapter,int targetRow,int targetOffset)
+    {
+        if(!active || targetChapter<0 || targetChapter>=book.Chapters.Length) return;
+        CancelPendingFocus();
+        CancelChapterAnnounce();
+        bool wasPlaying=IsPlayingThisBook;
+        if(wasPlaying) Pause();
+        if(loading is {} prev) { loading=null; requestedChapter=null; prev.Cancel(); }
+        using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        loading=task;
+        try {
+            await LoadSection(targetChapter,task.Token);
+            if(!active || task.IsCancellationRequested || loading!=task) return;
+            int clampedRow=Math.Clamp(targetRow,0,Math.Max(0,book.Chapters[targetChapter].Paragraphs.Length-1));
+            SelectPosition(targetChapter,clampedRow,true);
+            offset=Math.Clamp(targetOffset,0,Math.Max(0,Lines[row].Length-1));
+            AudioPlayer.Shared.SelectLocation(book,chapter,row);
+            Db.RecordHistory(book,chapter,row);
+            SyncChapterButtons();
+            Reveal(true);
+            UI.Haptic();
+        } catch(OperationCanceledException) {}
+        catch(Exception ex) {
+            if(active && loading==task) this.Notice("无法跳转到搜索位置",ex.Message);
+        } finally { if(loading==task) loading=null; }
+    }
     UIMenu BuildMoreMenu()=>UIMenu.Create("",[UIDeferredMenuElement.CreateUncached(completion=>completion(BuildMoreActions()))]);
     UIMenuElement[] BuildMoreActions()
     {
@@ -376,6 +453,7 @@ partial class Reader : UITableViewController
             if(destructive) act.Attributes=UIMenuElementAttributes.Destructive;
             return act;
         }
+        items.Add(Item("搜索","magnifyingglass",OpenBookSearch));
         if(StepOrigin>0) items.Add(Item("上一章","backward.end",()=>StepChapter(-1)));
         if(StepOrigin+1<book.Chapters.Length) items.Add(Item("下一章","forward.end",()=>StepChapter(1)));
         items.Add(Item("跳到指定段落","number",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
@@ -430,7 +508,7 @@ partial class Reader : UITableViewController
             Reveal(focusContent,alignTop:true);
             if(!focusContent) {
                 UI.Haptic();
-                UI.Say(book.Chapters[chapter].Title);
+                AnnounceChapterSwitch(chapter);
             }
         } catch(OperationCanceledException) {
             if(active && loading==task) UI.Say("加载章节超时，请重试");

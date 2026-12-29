@@ -24,13 +24,23 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             SearchBarStyle=UISearchBarStyle.Minimal,
             Delegate=this
         };
+        searchBar.AccessibilityLabel="搜索书架";
         searchBar.AccessibilityIdentifier="shelf.searchbar";
+        searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
         UI.ConfigureSearch(NavigationItem,searchBar,()=>CancelButtonClicked(searchBar));
+    }
+
+    public override bool AccessibilityPerformEscape()
+    {
+        searchBar.ResignFirstResponder();
+        NavigationController?.PopViewController(UI.Animate);
+        return true;
     }
 
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
+        TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
         matches=Db.Shelf().ToArray();
     }

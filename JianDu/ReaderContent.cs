@@ -116,7 +116,8 @@ partial class Reader
     void Reveal(bool focus,bool alignTop=false)
     {
         var path=NSIndexPath.FromRowSection(row,chapter);
-        TableView.ScrollToRow(path,(focus || alignTop)?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,false);
+        bool smooth=!focus && !alignTop && IsPlayingThisBook && UI.Animate && !UIAccessibility.IsVoiceOverRunning;
+        TableView.ScrollToRow(path,(focus || alignTop)?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,smooth);
         if(row==0 && (focus || alignTop)) {
             TableView.LayoutIfNeeded();
             var top=TableView.RectForHeaderInSection(chapter).Y;
@@ -129,13 +130,13 @@ partial class Reader
         target??=TableView.CellAt(path);
         if(target!=null) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,target);
     }
-    void ScrollTo(double y)
+    void ScrollTo(double y,bool animated=false)
     {
         var inset=TableView.AdjustedContentInset;
         double height=TableView.Bounds.Height-inset.Top-inset.Bottom;
         double top=Math.Clamp(y,0,Math.Max(0,TableView.ContentSize.Height-height));
-        TableView.SetContentOffset(new CGPoint(0,top-inset.Top),false);
-        TableView.LayoutIfNeeded();
+        TableView.SetContentOffset(new CGPoint(0,top-inset.Top),animated);
+        if(!animated) TableView.LayoutIfNeeded();
     }
     bool TurnPage(UIAccessibilityScrollDirection direction)
     {
@@ -146,12 +147,14 @@ partial class Reader
         double height=TableView.Bounds.Height-inset.Top-inset.Bottom;
         if(height<44) return false;
         double delta=Math.Max(height*.55,height-UI.BodyFont.LineHeight*2);
-        ScrollTo(top+(forward?delta:-delta));
-        double y=TableView.ContentOffset.Y+inset.Top;
-        if(Math.Abs(y-top)<1) {
+        bool smooth=UI.Animate && !UIAccessibility.IsVoiceOverRunning;
+        double targetTop=Math.Clamp(top+(forward?delta:-delta),0,Math.Max(0,TableView.ContentSize.Height-height));
+        if(Math.Abs(targetTop-top)<1) {
             UI.Say(forward?"已到书末":"已到书首");
             return false;
         }
+        ScrollTo(targetTop,animated:smooth);
+        double y=targetTop;
         var visible=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).ToArray();
         if(visible is not {Length:>0}) return false;
         var path=visible.FirstOrDefault(p=>TableView.RectForRowAtIndexPath(p).Y>=y-1)??visible[0];

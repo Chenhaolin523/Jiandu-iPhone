@@ -138,6 +138,7 @@ sealed class SourceCheckSheet : UIViewController
 sealed class SourceCheckDetailPage : UITableViewController
 {
     readonly List<SourceCheck> items;
+    readonly List<(string Title,List<int> Indices)> groups=[];
     readonly HashSet<string> selectedUrls=[];
     readonly Action onMutated;
     readonly UIBarButtonItem selectAllButton,deleteButton;
@@ -158,15 +159,33 @@ sealed class SourceCheckDetailPage : UITableViewController
         };
         var gap=new UIBarButtonItem(UIBarButtonSystemItem.FlexibleSpace);
         ToolbarItems=[selectAllButton,gap,deleteButton];
+        RebuildGroups();
     }
+
+    void RebuildGroups()
+    {
+        groups.Clear();
+        (SourceStatus Status,string Title)[] order=[
+            (SourceStatus.Invalid,"无效书源"),
+            (SourceStatus.Review,"待复查书源"),
+            (SourceStatus.Disabled,"已停用书源"),
+            (SourceStatus.Reachable,"可访问书源")
+        ];
+        foreach(var (status,title) in order) {
+            var list=new List<int>();
+            for(int i=0;i<items.Count;i++) if(items[i].Status==status) list.Add(i);
+            if(list.Count>0) groups.Add(($"{title}（{list.Count}）",list));
+        }
+    }
+    void ReloadAll() { RebuildGroups(); UpdateToolbar(); TableView.ReloadData(); }
+    int IndexAt(NSIndexPath path)=>groups[path.Section].Indices[path.Row];
 
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
         NavigationController?.SetToolbarHidden(false,false);
         UI.Layout(TableView);
-        UpdateToolbar();
-        TableView.ReloadData();
+        ReloadAll();
     }
     public override void ViewWillDisappear(bool animated)
     {
@@ -222,8 +241,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             }
             selectedUrls.Clear();
             onMutated();
-            UpdateToolbar();
-            TableView.ReloadData();
+            ReloadAll();
             if(removed>0) UI.SuccessHaptic();
             UI.Say($"已删除 {removed} 个书源"+(count>removed?"，已跳过更改的书源":""));
         },true);
@@ -245,7 +263,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             if(ct.IsCancellationRequested) return;
             int idx=items.FindIndex(x=>x.Source.Url==freshSource.Url);
             if(idx>=0) items[idx]=updated;
-            TableView.ReloadData();
+            ReloadAll();
             UI.SuccessHaptic();
             UI.Say($"{freshSource.Name}，{StatusLabel(updated.Status)}，{updated.Reason}");
         } catch(OperationCanceledException) {}
@@ -267,7 +285,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             ? new SourceCheck(toggled,SourceStatus.Review,"已重新启用，可单独检查可用性")
             : new SourceCheck(toggled,SourceStatus.Disabled,"已停用");
         onMutated();
-        TableView.ReloadData();
+        ReloadAll();
         UI.Haptic();
         UI.Say(toggled.Enabled?$"已启用{toggled.Name}":$"已停用{toggled.Name}");
     }
@@ -282,20 +300,32 @@ sealed class SourceCheckDetailPage : UITableViewController
             selectedUrls.Remove(src.Url);
             items.RemoveAll(x=>x.Source.Url==src.Url);
             onMutated();
-            UpdateToolbar();
-            TableView.ReloadData();
+            ReloadAll();
             UI.SuccessHaptic();
             UI.Say($"已删除{src.Name}");
         },true);
     }
 
-    public override nint NumberOfSections(UITableView table)=>1;
-    public override nint RowsInSection(UITableView table,nint section)=>Math.Max(1,items.Count);
+    public override nint NumberOfSections(UITableView table)=>Math.Max(1,groups.Count);
+    public override nint RowsInSection(UITableView table,nint section)=>
+        groups.Count==0 ? 1 : groups[(int)section].Indices.Count;
+    public override nfloat GetHeightForHeader(UITableView table,nint section)=>
+        groups.Count==0 ? 0.01f : UITableView.AutomaticDimension;
+    public override nfloat EstimatedHeightForHeader(UITableView table,nint section)=>
+        groups.Count==0 ? 0.01f : 44;
+    public override UIView GetViewForHeader(UITableView table,nint section)
+    {
+        if(groups.Count==0) return null!;
+        var header=table.DequeueReusableHeaderFooterView("header") as SectionHeaderView
+            ?? new SectionHeaderView(new NSString("header"));
+        header.Configure(groups[(int)section].Title,$"sourcecheck.header.{section}");
+        return header;
+    }
 
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
         var cell=table.DequeueReusableCell("checkrow") ?? new UITableViewCell(UITableViewCellStyle.Default,"checkrow");
-        if(items.Count==0) {
+        if(groups.Count==0) {
             cell.ContentConfiguration=UI.Text("没有书源检查记录");
             cell.Accessory=UITableViewCellAccessory.None;
             cell.SelectionStyle=UITableViewCellSelectionStyle.None;
@@ -306,7 +336,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             cell.AccessibilityCustomActions=null;
             return cell;
         }
-        int idx=path.Row;
+        int idx=IndexAt(path);
         var item=items[idx];
         bool isSelected=selectedUrls.Contains(item.Source.Url);
         string detail=$"{StatusLabel(item.Status)} · {item.Reason}";
@@ -330,8 +360,8 @@ sealed class SourceCheckDetailPage : UITableViewController
 
     public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)
     {
-        if(items.Count==0 || path.Row>=items.Count) return null;
-        int idx=path.Row;
+        if(groups.Count==0 || path.Section>=groups.Count || path.Row>=groups[path.Section].Indices.Count) return null;
+        int idx=IndexAt(path);
         var src=items[idx].Source;
         var del=UIAction.Create("删除",UIImage.GetSystemImage("trash"),null,_=>BeginInvokeOnMainThread(()=>DeleteSingle(idx)));
         del.Attributes=UIMenuElementAttributes.Destructive;
@@ -345,8 +375,8 @@ sealed class SourceCheckDetailPage : UITableViewController
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,true);
-        if(items.Count==0 || path.Row>=items.Count) return;
-        var url=items[path.Row].Source.Url;
+        if(groups.Count==0 || path.Section>=groups.Count || path.Row>=groups[path.Section].Indices.Count) return;
+        var url=items[IndexAt(path)].Source.Url;
         bool nowSelected;
         if(!selectedUrls.Add(url)) { selectedUrls.Remove(url); nowSelected=false; }
         else nowSelected=true;

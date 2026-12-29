@@ -30,14 +30,16 @@ sealed class AudioPlayer
     SpeechEvents? synthDelegate;
     AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep,idleRelease;
-    long speechSession,deadline,lastAutoResume,sampleTime,listenStarted;
+    NSTimer? sleep,idleRelease,bgRelease;
+    nint bgTaskId=UIApplication.BackgroundTaskInvalid;
+    long speechSession,deadline,pausedAtMs,lastAutoResume,sampleTime,listenStarted;
     int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes,sampleOffset,utteranceOrigin;
     double measuredRate;
     bool speaking,paused,ownsSession,resumeAfterCall,interrupted,needsRestart;
     const int Lookahead=4;
-    // Release the system audio session and hide the mini player after 10 minutes paused.
-    const double IdlePauseMinutes=10;
+    // Release the system audio session after 5 minutes paused in foreground, or 30 seconds paused in background.
+    const double IdlePauseMinutes=5;
+    const double BackgroundPauseGraceSeconds=30;
 
     public Book? CurrentBook {get;private set;}
     public int Chapter {get;private set;}
@@ -89,18 +91,67 @@ sealed class AudioPlayer
         audioObservers.Add(AVAudioSession.Notifications.ObserveMediaServicesWereReset((_,_)=>{
             Dispatch(()=>Stop());
         }));
+        audioObservers.Add(AVAudioSession.Notifications.ObserveSilenceSecondaryAudioHint((_,e)=>{
+            if(e.Hint==AVAudioSessionSilenceSecondaryAudioHintType.Begin)
+                Dispatch(()=>{ if(speaking && paused) Stop(); });
+        }));
+        audioObservers.Add(UIApplication.Notifications.ObserveDidEnterBackground((_,_)=>{
+            Dispatch(OnEnterBackground);
+        }));
+        audioObservers.Add(UIApplication.Notifications.ObserveWillEnterForeground((_,_)=>{
+            Dispatch(OnEnterForeground);
+        }));
+    }
+    void EndBackgroundGrace()
+    {
+        bgRelease?.Invalidate();bgRelease?.Dispose();bgRelease=null;
+        if(bgTaskId!=UIApplication.BackgroundTaskInvalid) {
+            UIApplication.SharedApplication.EndBackgroundTask(bgTaskId);
+            bgTaskId=UIApplication.BackgroundTaskInvalid;
+        }
+    }
+    void OnEnterBackground()
+    {
+        if(!speaking || !paused || !ownsSession) return;
+        EndBackgroundGrace();
+        bgTaskId=UIApplication.SharedApplication.BeginBackgroundTask("ReadBoxPausedAudioRelease",()=>{
+            Dispatch(()=>{
+                if(speaking && paused) Stop();
+                EndBackgroundGrace();
+            });
+        });
+        bgRelease=NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(BackgroundPauseGraceSeconds),_=>{
+            bgRelease=null;
+            if(speaking && paused) Stop();
+            EndBackgroundGrace();
+        });
+    }
+    void OnEnterForeground()
+    {
+        EndBackgroundGrace();
+        if(!speaking || !paused) return;
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if((pausedAtMs>0 && now-pausedAtMs>=(long)(IdlePauseMinutes*60000)) ||
+           AVAudioSession.SharedInstance().OtherAudioPlaying) {
+            Stop();
+        }
     }
     void CancelIdleRelease()
     {
+        EndBackgroundGrace();
         idleRelease?.Invalidate();idleRelease?.Dispose();idleRelease=null;
+        pausedAtMs=0;
     }
     void ScheduleIdleRelease()
     {
         CancelIdleRelease();
+        pausedAtMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         idleRelease=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(IdlePauseMinutes),_=>{
             idleRelease=null;
             if(speaking && paused) Stop();
         });
+        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Background)
+            OnEnterBackground();
     }
 
     static void Dispatch(Action action)=>NSRunLoop.Main.BeginInvokeOnMainThread(action);
@@ -297,7 +348,7 @@ sealed class AudioPlayer
     }
     bool Expired()
     {
-        if(deadline==0 || Environment.TickCount64<deadline) return false;
+        if(deadline==0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<deadline) return false;
         Stop();UI.Say("定时已结束");return true;
     }
     public void Resume()
@@ -335,7 +386,7 @@ sealed class AudioPlayer
         Db.RecordHistory(book,Chapter,Row);
         int minutes=Screens.Minutes[Screens.Option("sleep",Screens.Minutes.Length)];
         if(minutes>0) {
-            deadline=Environment.TickCount64+minutes*60000L;
+            deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+minutes*60000L;
             sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(minutes),_=>{Stop();UI.Say("定时已结束");});
         }
         Speak(Row,first:true,announceChapter:Row==0 && Offset==0,startAt:Offset);

@@ -408,6 +408,21 @@ static class RegressionChecks
         check(ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",0)=="第一句。" &&
             ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",6)=="“第二句！”" &&
             ReadingNavigation.SentenceAt("第一句。“第二句！”第三句。",12)=="第三句。","按偏移提取当前完整句子用于暂停朗读反馈");
+        var searchBook=new Book("search-demo","测试小说","作者",[
+            new("第一章 风起",["天边乌云密布。陈伶披着大红戏袍走过雨夜。","远处传来雷声。"]),
+            new("第二章 云涌",[])
+        ]);
+        var exactHit=ReadingNavigation.SearchBook(searchBook,"大红戏袍",c=>c==1?["陈伶在戏台前停下脚步，转身望向灰界。"]:null);
+        check(exactHit.Matches.Length==1 && exactHit.SearchedChapters==2 &&
+            exactHit.Matches[0].Sentence=="陈伶披着大红戏袍走过雨夜。" && exactHit.Matches[0].ChapterTitle=="第一章 风起",
+            "全文搜索精确匹配并提取整句与章节标题");
+        var fuzzyHit=ReadingNavigation.SearchBook(searchBook,"陈伶戏台",c=>c==1?["陈伶在戏台前停下脚步，转身望向灰界。"]:null);
+        check(fuzzyHit.Matches.Length==1 && fuzzyHit.Matches[0].Chapter==1 &&
+            fuzzyHit.Matches[0].Sentence=="陈伶在戏台前停下脚步，转身望向灰界。",
+            "全文搜索支持模糊顺序匹配并跨未加载章节读取");
+        var multiTokenHit=ReadingNavigation.SearchBook(searchBook,"雨夜 戏袍",c=>c==1?["陈伶在戏台前停下脚步，转身望向灰界。"]:null);
+        check(multiTokenHit.Matches.Length==1 && multiTokenHit.Matches[0].Chapter==0,
+            "全文搜索支持空格多关键词匹配");
         var okSource=Source.Parse("""
             {"bookSourceName":"正常源","bookSourceUrl":"https://ok.invalid","searchUrl":"/s?q={{key}}",
              "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},

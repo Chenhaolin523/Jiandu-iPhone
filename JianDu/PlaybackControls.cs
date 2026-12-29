@@ -25,8 +25,9 @@ sealed class AdjustableButton : UIButton
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
         TitleLabel!.AdjustsFontSizeToFitWidth=true;
-        TitleLabel.MinimumScaleFactor=.35f;
-        WidthAnchor.ConstraintEqualTo(56).Active=true;
+        TitleLabel.MinimumScaleFactor=.55f;
+        WidthAnchor.ConstraintGreaterThanOrEqualTo(58).Active=true;
+        WidthAnchor.ConstraintLessThanOrEqualTo(96).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
     }
     public override void AccessibilityIncrement()=>Adjust?.Invoke(true);

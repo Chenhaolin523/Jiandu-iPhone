@@ -169,10 +169,15 @@ sealed class MenuCell : UITableViewCell
         BackgroundColor=UIColor.Clear,
         TranslatesAutoresizingMaskIntoConstraints=false
     };
+    readonly UIImageView chevron=new(UIImage.GetSystemImage("chevron.up.chevron.down")) {
+        TintColor=UIColor.TertiaryLabel,
+        IsAccessibilityElement=false
+    };
     public MenuCell(UITableViewCellStyle style,string reuse) : base(style,reuse)
     {
         SelectionStyle=UITableViewCellSelectionStyle.None;
         IsAccessibilityElement=false;
+        chevron.SizeToFit();
         var labels=new UIStackView([nameLabel,choiceLabel]) {
             Axis=UILayoutConstraintAxis.Vertical,Spacing=5,UserInteractionEnabled=false,
             TranslatesAutoresizingMaskIntoConstraints=false
@@ -197,12 +202,7 @@ sealed class MenuCell : UITableViewCell
         string value=options[Math.Clamp(selected,0,options.Length-1)];
         nameLabel.Text=title;
         choiceLabel.Text=value;
-        var chev=new UIImageView(UIImage.GetSystemImage("chevron.up.chevron.down")) {
-            TintColor=UIColor.TertiaryLabel,
-            IsAccessibilityElement=false
-        };
-        chev.SizeToFit();
-        AccessoryView=chev;
+        AccessoryView=UI.Large?null:chevron;
         Accessory=UITableViewCellAccessory.None;
         var actions=options.Select((label,i)=>{
             var act=UIAction.Create(label,null,null,_=>choose(i));
@@ -211,8 +211,10 @@ sealed class MenuCell : UITableViewCell
         }).ToArray();
         trigger.Menu=UIMenu.Create(title,actions);
         trigger.IsAccessibilityElement=true;
+        trigger.AccessibilityTraits=UIAccessibilityTrait.Button;
         trigger.AccessibilityLabel=title;
         trigger.AccessibilityValue=value;
+        trigger.AccessibilityHint="轻点弹出选项菜单";
         trigger.AccessibilityIdentifier=identifier;
         ContentView.BringSubviewToFront(trigger);
     }

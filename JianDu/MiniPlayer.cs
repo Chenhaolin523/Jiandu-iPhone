@@ -12,6 +12,18 @@ sealed class MiniPlayerBar : UIView
         BackgroundColor=UIColor.Separator,
         TranslatesAutoresizingMaskIntoConstraints=false
     };
+    readonly UIView iconBadge=new() {
+        BackgroundColor=UIColor.SystemBlue.ColorWithAlpha(0.12f),
+        UserInteractionEnabled=false,
+        IsAccessibilityElement=false,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    readonly UIImageView iconView=new(UIImage.GetSystemImage("book.fill")) {
+        TintColor=UIColor.SystemBlue,
+        ContentMode=UIViewContentMode.ScaleAspectFit,
+        IsAccessibilityElement=false,
+        TranslatesAutoresizingMaskIntoConstraints=false
+    };
     readonly UIButton titleButton=new(UIButtonType.System) {
         TranslatesAutoresizingMaskIntoConstraints=false,
         HorizontalAlignment=UIControlContentHorizontalAlignment.Leading
@@ -51,13 +63,23 @@ sealed class MiniPlayerBar : UIView
         AddSubview(backdrop);
         AddSubview(separator);
 
+        iconBadge.Layer.CornerRadius=8;
+        iconBadge.Layer.MasksToBounds=true;
+        iconBadge.AddSubview(iconView);
         var textStack=new UIStackView([titleLabel,subtitleLabel]) {
             Axis=UILayoutConstraintAxis.Vertical,
             Spacing=2,
             UserInteractionEnabled=false,
             TranslatesAutoresizingMaskIntoConstraints=false
         };
-        titleButton.AddSubview(textStack);
+        var titleRow=new UIStackView([iconBadge,textStack]) {
+            Axis=UILayoutConstraintAxis.Horizontal,
+            Alignment=UIStackViewAlignment.Center,
+            Spacing=10,
+            UserInteractionEnabled=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        titleButton.AddSubview(titleRow);
         titleButton.IsAccessibilityElement=true;
         titleButton.AccessibilityIdentifier="miniplayer.book";
         titleButton.TouchUpInside+=(_,_)=>OpenReader?.Invoke();
@@ -109,11 +131,18 @@ sealed class MiniPlayerBar : UIView
             separator.TopAnchor.ConstraintEqualTo(TopAnchor),
             separator.HeightAnchor.ConstraintEqualTo(0.5f),
 
-            textStack.LeadingAnchor.ConstraintEqualTo(titleButton.LeadingAnchor),
-            textStack.TrailingAnchor.ConstraintEqualTo(titleButton.TrailingAnchor),
-            textStack.TopAnchor.ConstraintGreaterThanOrEqualTo(titleButton.TopAnchor,4),
-            textStack.BottomAnchor.ConstraintLessThanOrEqualTo(titleButton.BottomAnchor,-4),
-            textStack.CenterYAnchor.ConstraintEqualTo(titleButton.CenterYAnchor),
+            iconBadge.WidthAnchor.ConstraintEqualTo(36),
+            iconBadge.HeightAnchor.ConstraintEqualTo(36),
+            iconView.CenterXAnchor.ConstraintEqualTo(iconBadge.CenterXAnchor),
+            iconView.CenterYAnchor.ConstraintEqualTo(iconBadge.CenterYAnchor),
+            iconView.WidthAnchor.ConstraintEqualTo(18),
+            iconView.HeightAnchor.ConstraintEqualTo(18),
+
+            titleRow.LeadingAnchor.ConstraintEqualTo(titleButton.LeadingAnchor),
+            titleRow.TrailingAnchor.ConstraintEqualTo(titleButton.TrailingAnchor),
+            titleRow.TopAnchor.ConstraintGreaterThanOrEqualTo(titleButton.TopAnchor,4),
+            titleRow.BottomAnchor.ConstraintLessThanOrEqualTo(titleButton.BottomAnchor,-4),
+            titleRow.CenterYAnchor.ConstraintEqualTo(titleButton.CenterYAnchor),
 
             titleButton.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
             nextButton.WidthAnchor.ConstraintEqualTo(44),
@@ -145,13 +174,16 @@ sealed class MiniPlayerBar : UIView
     public void Refresh()
     {
         var player=AudioPlayer.Shared;
+        iconBadge.Hidden=UI.Large || !player.HasBook;
         if(player.CurrentBook is {} book) {
+            string chapterTitle=book.Chapters[player.Chapter].Title;
             titleLabel.Text=book.Title;
             titleLabel.TextColor=UIColor.Label;
-            subtitleLabel.Text=book.Chapters[player.Chapter].Title;
+            subtitleLabel.Text=chapterTitle;
             subtitleLabel.Hidden=false;
             titleButton.Enabled=true;
             titleButton.AccessibilityLabel=$"现在朗读，{book.Title}";
+            titleButton.AccessibilityValue=chapterTitle;
             titleButton.AccessibilityHint="轻点打开正文页";
             titleButton.AccessibilityTraits=UIAccessibilityTrait.Button;
         } else {
@@ -161,6 +193,7 @@ sealed class MiniPlayerBar : UIView
             subtitleLabel.Hidden=true;
             titleButton.Enabled=false;
             titleButton.AccessibilityLabel="未播放";
+            titleButton.AccessibilityValue=null;
             titleButton.AccessibilityHint=null;
             titleButton.AccessibilityTraits=UIAccessibilityTrait.StaticText;
             playButton.AccessibilityValue=null;
