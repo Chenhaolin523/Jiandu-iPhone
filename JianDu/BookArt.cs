@@ -1,0 +1,128 @@
+using CoreGraphics;
+using Foundation;
+using UIKit;
+
+static class BookTheme
+{
+    public readonly record struct Palette(
+        UIColor Background,
+        UIColor Ink,
+        UIColor Muted,
+        UIColor Rule,
+        UIUserInterfaceStyle InterfaceStyle);
+
+    // 0: 跟随系统, 1: 浅色, 2: 深色 (OLED), 3: 暖色纸张 (Apple Books Paper)
+    public static Palette ForOption(int option) => option switch {
+        1 => new(
+            UIColor.White,
+            UIColor.FromRGB(28,28,30),
+            UIColor.FromRGB(110,110,115),
+            UIColor.FromRGBA(60,60,67,38),
+            UIUserInterfaceStyle.Light),
+        2 => new(
+            UIColor.FromRGB(14,14,16),
+            UIColor.FromRGB(229,229,234),
+            UIColor.FromRGB(142,142,147),
+            UIColor.FromRGBA(255,255,255,36),
+            UIUserInterfaceStyle.Dark),
+        3 => new(
+            UIColor.FromRGB(248,241,227),
+            UIColor.FromRGB(56,43,31),
+            UIColor.FromRGB(124,104,84),
+            UIColor.FromRGBA(92,70,48,46),
+            UIUserInterfaceStyle.Light),
+        _ => new(
+            UIColor.SystemBackground,
+            UIColor.Label,
+            UIColor.SecondaryLabel,
+            UIColor.Separator,
+            UIUserInterfaceStyle.Unspecified)
+    };
+}
+
+static class BookArt
+{
+    static readonly (UIColor Top,UIColor Bottom)[] Swatches=[
+        (UIColor.FromRGB(46,79,118),UIColor.FromRGB(30,54,84)),   // Deep slate blue
+        (UIColor.FromRGB(145,76,60),UIColor.FromRGB(108,52,40)),  // Warm terracotta
+        (UIColor.FromRGB(58,102,84),UIColor.FromRGB(39,72,58)),   // Forest sage
+        (UIColor.FromRGB(98,74,116),UIColor.FromRGB(69,50,86)),   // Muted plum
+        (UIColor.FromRGB(130,96,54),UIColor.FromRGB(94,67,36)),   // Warm ochre
+        (UIColor.FromRGB(48,100,110),UIColor.FromRGB(32,70,78))   // Ocean teal
+    ];
+    static readonly Dictionary<string,UIImage> cache=[];
+    const int MaxCache=80;
+
+    // Render an Apple Books-style rounded miniature book cover (real cover or tasteful cloth-bound placeholder).
+    public static UIImage Cover(string key,string title,byte[]? rawCover,float width=44f,float height=60f)
+    {
+        string cacheKey=$"{key}:{width}x{height}:{(rawCover?.Length??0)}";
+        if(cache.TryGetValue(cacheKey,out var hit)) return hit;
+        if(cache.Count>=MaxCache) cache.Clear();
+
+        var size=new CGSize(width,height);
+        using var renderer=new UIGraphicsImageRenderer(size);
+        var image=renderer.CreateImage(ctx=>{
+            var bounds=new CGRect(0,0,width,height);
+            using var clip=UIBezierPath.FromRoundedRect(bounds,6f);
+            clip.AddClip();
+
+            UIImage? photo=null;
+            if(rawCover is {Length:>0}) {
+                using var data=NSData.FromArray(rawCover);
+                photo=UIImage.LoadFromData(data);
+            }
+            if(photo!=null && photo.Size.Width>0 && photo.Size.Height>0) {
+                double scale=Math.Max(width/photo.Size.Width,height/photo.Size.Height);
+                double drawW=photo.Size.Width*scale;
+                double drawH=photo.Size.Height*scale;
+                photo.Draw(new CGRect((width-drawW)/2,(height-drawH)/2,drawW,drawH));
+                photo.Dispose();
+            } else {
+                photo?.Dispose();
+                int hash=0;
+                foreach(char c in title) hash=(hash*31+c)&0x7FFFFFFF;
+                var swatch=Swatches[hash%Swatches.Length];
+                swatch.Bottom.SetFill();
+                ctx.FillRect(bounds);
+                using var space=CGColorSpace.CreateDeviceRGB();
+                using var gradient=new CGGradient(space,[swatch.Top.CGColor,swatch.Bottom.CGColor]);
+                ctx.CGContext.DrawLinearGradient(gradient,new CGPoint(0,0),new CGPoint(0,height),0);
+
+                // Subtle left book-spine crease
+                UIColor.FromRGBA(255,255,255,40).SetFill();
+                ctx.FillRect(new CGRect(0,0,4.5f,height));
+                UIColor.FromRGBA(0,0,0,40).SetFill();
+                ctx.FillRect(new CGRect(4.5f,0,0.75f,height));
+
+                // Clean centered first character or subtle emblem
+                string glyph=FirstGlyph(title);
+                if(glyph.Length>0) {
+                    var font=UIFont.SystemFontOfSize(Math.Max(14f,width*0.42f),UIFontWeight.Semibold);
+                    using var text=new NSString(glyph);
+                    var attrs=new UIStringAttributes {
+                        Font=font,
+                        ForegroundColor=UIColor.FromRGBA(255,255,255,235)
+                    };
+                    var textSize=text.GetSizeUsingAttributes(attrs);
+                    text.DrawString(new CGPoint((width+3f-textSize.Width)/2,(height-textSize.Height)/2),attrs);
+                }
+            }
+
+            // Crisp hairline border like Apple Books covers
+            UIColor.FromRGBA(0,0,0,34).SetStroke();
+            clip.LineWidth=1f;
+            clip.Stroke();
+        });
+        cache[cacheKey]=image;
+        return image;
+    }
+
+    static string FirstGlyph(string title)
+    {
+        if(string.IsNullOrWhiteSpace(title)) return "";
+        foreach(char c in title.Trim())
+            if(char.IsLetterOrDigit(c)) return c.ToString();
+        return title.Trim()[..1];
+    }
+}

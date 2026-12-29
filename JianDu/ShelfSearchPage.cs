@@ -142,17 +142,13 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         var desc=string.Join("，",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读，共 {e.Count} 章":
             $"第 {Math.Min(e.Count,e.At.Chapter+1)} 章，共 {e.Count} 章，第 {e.At.Row+1} 段"}.Where(s=>s!=""));
         var content=UI.Text(e.Title,desc+"，已读 "+Screens.Duration(e.Seconds));
-        if(e.Cover is {Length:>0} cover && !UI.Large && table.Bounds.Width>=360) {
-            using var data=NSData.FromArray(cover);
-            content.Image=UIImage.LoadFromData(data);
-            content.ImageProperties.MaximumSize=new CGSize(48,66);
+        if(!UI.Large && table.Bounds.Width>=360) {
+            content.Image=BookArt.Cover(e.Id,e.Title,e.Cover,44f,60f);
+            content.ImageProperties.MaximumSize=new CGSize(44,60);
             content.ImageProperties.CornerRadius=6;
-        } else if(!UI.Large && table.Bounds.Width>=360) {
-            content.Image=UIImage.GetSystemImage("book.closed");
-            content.ImageProperties.TintColor=UIColor.SystemBlue;
-            content.ImageProperties.MaximumSize=new CGSize(24,24);
         }
         cell.ContentConfiguration=content;
+        cell.Accessory=UITableViewCellAccessory.DisclosureIndicator;
         cell.SelectionStyle=UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;
         cell.AccessibilityLabel=e.Title;

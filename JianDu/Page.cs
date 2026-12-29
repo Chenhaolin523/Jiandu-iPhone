@@ -146,7 +146,11 @@ sealed class SectionHeaderView : UITableViewHeaderFooterView
     }
     public void Configure(string title,string identifier)
     {
-        label.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
+        var font=UIFont.PreferredTitle3 ?? UI.BodyFont;
+        if(font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
+            UIFont.FromDescriptor(bold,0) is {} weighted)
+            font=weighted;
+        label.Font=font;
         label.Text=title;
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Header;
@@ -240,7 +244,7 @@ class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
     public record MenuChoice(string[] Options,int Selected,Action<int> Choose);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null,string? BookKey=null);
     sealed class Section(string? title)
     {
         public string? Title {get;}=title;
@@ -265,10 +269,10 @@ class Page : UITableViewController
         initialTarget=(section,row);
         return this;
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false)
+    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false,string? bookKey=null)
     {
         if(sections.Count==0) sections.Add(new Section(null));
-        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading));
+        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading,BookKey:bookKey));
     }
     public void Menu(string name,string[] options,int selected,Action<int> choose)
     {
@@ -383,10 +387,9 @@ class Page : UITableViewController
             return updated;
         };
         var content=UI.Text(item.Name,item.Detail);
-        if (item.Cover is {Length:>0} cover && !UI.Large && table.Bounds.Width>=360) {
-            using var data = NSData.FromArray(cover);
-            content.Image=UIImage.LoadFromData(data);
-            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(48,66);
+        if ((item.Cover is {Length:>0} || item.BookKey!=null) && !UI.Large && table.Bounds.Width>=360) {
+            content.Image=BookArt.Cover(item.BookKey??item.Name,item.Name,item.Cover,44f,60f);
+            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(44,60);
             content.ImageProperties.CornerRadius=6;
         } else if (item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
             content.Image=UIImage.GetSystemImage(sym);
@@ -402,7 +405,8 @@ class Page : UITableViewController
             cell.Accessory=UITableViewCellAccessory.None;
         } else {
             cell.AccessoryView=null;
-            cell.Accessory=item.Selected? UITableViewCellAccessory.Checkmark : UITableViewCellAccessory.None;
+            cell.Accessory=item.Selected ? UITableViewCellAccessory.Checkmark
+                : (item.Run!=null && item.Adjust==null ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None);
         }
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;

@@ -110,8 +110,10 @@ static class Screens
             var entries=all.Where(x=>group==""||x.Group==group).ToArray();
             p.Header($"我的书籍，{entries.Length} 本");
             foreach (var e in entries) {
-                var desc=string.Join("，",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读，共 {e.Count} 章":
-                    $"第 {Math.Min(e.Count,e.At.Chapter+1)} 章，共 {e.Count} 章，第 {e.At.Row+1} 段"}.Where(s=>s!=""));
+                int currentChap=Math.Min(e.Count,e.At.Chapter+1);
+                int percent=e.Count>0 && e.At.Modified>0 ? Math.Clamp((int)Math.Round(currentChap*100.0/e.Count),1,100) : 0;
+                var desc=string.Join(" · ",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读 · 共 {e.Count} 章":
+                    $"第 {currentChap} / {e.Count} 章 · {percent}%"}.Where(s=>s!=""));
                 void Open(string target)=>p.Work("正在打开图书",async ct=>{
                     var b=await Storage(db=>db.Open(e.Id,false),ct);
                     int c=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
@@ -132,7 +134,7 @@ static class Screens
                 options.Add(new("从书架移除",()=>p.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
                     RemoveBook(e.Id);p.Refresh();
                 },true),true));
-                p.Add(e.Title,()=>Open("阅读"),desc+"，已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray(),symbol:e.Cover is {Length:>0}?null:"book.closed");
+                p.Add(e.Title,()=>Open("阅读"),desc+" · 已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray(),bookKey:e.Id);
             }
         });
     }
@@ -222,8 +224,8 @@ static class Screens
         foreach(var item in merged) {
             if(item.Entry is {} entry) {
                 q.Add(entry.Title,()=>OpenDetail(q,entry.Id),
-                    DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified).LocalDateTime.ToString("g")+"，"+Duration(entry.Seconds),
-                    symbol:"book.closed");
+                    DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified).LocalDateTime.ToString("g")+" · "+Duration(entry.Seconds),
+                    entry.Cover,bookKey:entry.Id);
             } else if(item.Removed is {} removed) {
                 var h=removed;
                 string time=h.At.Modified>0?DateTimeOffset.FromUnixTimeMilliseconds(h.At.Modified).LocalDateTime.ToString("g")+"，":"";
@@ -303,7 +305,7 @@ static class Screens
             })),options[current]);
         }
         MenuChoice("正文字号","font",["跟随系统","放大一级","放大两级"]);
-        MenuChoice("阅读背景","paper",["跟随系统","浅色","深色"]);
+        MenuChoice("阅读背景","paper",["跟随系统","浅色","深色","暖色纸张"]);
         MenuChoice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
         p.Add("朗读速度",()=>p.Push(new Page("朗读速度",q=>{
             for(int v=5;v<=100;v+=5) {

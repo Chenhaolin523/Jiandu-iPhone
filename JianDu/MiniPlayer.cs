@@ -5,22 +5,15 @@ using ReadBox;
 
 sealed class MiniPlayerBar : UIView
 {
-    readonly UIVisualEffectView backdrop=new(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemChromeMaterial)) {
+    readonly UIView card=new() {
         TranslatesAutoresizingMaskIntoConstraints=false
     };
-    readonly UIView separator=new() {
-        BackgroundColor=UIColor.Separator,
+    readonly UIVisualEffectView backdrop=new(UIBlurEffect.FromStyle(UIBlurEffectStyle.SystemThinMaterial)) {
         TranslatesAutoresizingMaskIntoConstraints=false
     };
-    readonly UIView iconBadge=new() {
-        BackgroundColor=UIColor.SystemBlue.ColorWithAlpha(0.12f),
-        UserInteractionEnabled=false,
-        IsAccessibilityElement=false,
-        TranslatesAutoresizingMaskIntoConstraints=false
-    };
-    readonly UIImageView iconView=new(UIImage.GetSystemImage("book.fill")) {
-        TintColor=UIColor.SystemBlue,
-        ContentMode=UIViewContentMode.ScaleAspectFit,
+    readonly UIImageView coverView=new() {
+        ContentMode=UIViewContentMode.ScaleAspectFill,
+        ClipsToBounds=true,
         IsAccessibilityElement=false,
         TranslatesAutoresizingMaskIntoConstraints=false
     };
@@ -60,19 +53,35 @@ sealed class MiniPlayerBar : UIView
     public MiniPlayerBar()
     {
         TranslatesAutoresizingMaskIntoConstraints=false;
-        AddSubview(backdrop);
-        AddSubview(separator);
+        BackgroundColor=UIColor.Clear;
 
-        iconBadge.Layer.CornerRadius=8;
-        iconBadge.Layer.MasksToBounds=true;
-        iconBadge.AddSubview(iconView);
+        // Apple Books floating frosted card with subtle elevation shadow.
+        card.Layer.CornerRadius=16;
+        card.Layer.ShadowColor=UIColor.Black.CGColor;
+        card.Layer.ShadowOpacity=0.12f;
+        card.Layer.ShadowRadius=10;
+        card.Layer.ShadowOffset=new CGSize(0,3);
+        AddSubview(card);
+
+        backdrop.Layer.CornerRadius=16;
+        backdrop.Layer.MasksToBounds=true;
+        backdrop.Layer.BorderWidth=0.5f;
+        backdrop.Layer.BorderColor=UIColor.Separator.CGColor;
+        card.AddSubview(backdrop);
+
+        var titleFont=UIFont.PreferredSubheadline ?? UI.BodyFont;
+        if(titleFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
+            UIFont.FromDescriptor(bold,0) is {} weighted)
+            titleLabel.Font=weighted;
+
+        coverView.Layer.CornerRadius=5;
         var textStack=new UIStackView([titleLabel,subtitleLabel]) {
             Axis=UILayoutConstraintAxis.Vertical,
             Spacing=2,
             UserInteractionEnabled=false,
             TranslatesAutoresizingMaskIntoConstraints=false
         };
-        var titleRow=new UIStackView([iconBadge,textStack]) {
+        var titleRow=new UIStackView([coverView,textStack]) {
             Axis=UILayoutConstraintAxis.Horizontal,
             Alignment=UIStackViewAlignment.Center,
             Spacing=10,
@@ -114,29 +123,25 @@ sealed class MiniPlayerBar : UIView
         var row=new UIStackView([titleButton,playButton,nextButton]) {
             Axis=UILayoutConstraintAxis.Horizontal,
             Alignment=UIStackViewAlignment.Center,
-            Spacing=10,
+            Spacing=8,
             TranslatesAutoresizingMaskIntoConstraints=false
         };
-        AddSubview(row);
+        card.AddSubview(row);
 
         var safe=SafeAreaLayoutGuide;
         NSLayoutConstraint.ActivateConstraints([
-            backdrop.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
-            backdrop.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
-            backdrop.TopAnchor.ConstraintEqualTo(TopAnchor),
-            backdrop.BottomAnchor.ConstraintEqualTo(BottomAnchor),
+            card.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,10),
+            card.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-10),
+            card.TopAnchor.ConstraintEqualTo(TopAnchor,4),
+            card.BottomAnchor.ConstraintEqualTo(BottomAnchor,-8),
 
-            separator.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),
-            separator.TrailingAnchor.ConstraintEqualTo(TrailingAnchor),
-            separator.TopAnchor.ConstraintEqualTo(TopAnchor),
-            separator.HeightAnchor.ConstraintEqualTo(0.5f),
+            backdrop.LeadingAnchor.ConstraintEqualTo(card.LeadingAnchor),
+            backdrop.TrailingAnchor.ConstraintEqualTo(card.TrailingAnchor),
+            backdrop.TopAnchor.ConstraintEqualTo(card.TopAnchor),
+            backdrop.BottomAnchor.ConstraintEqualTo(card.BottomAnchor),
 
-            iconBadge.WidthAnchor.ConstraintEqualTo(36),
-            iconBadge.HeightAnchor.ConstraintEqualTo(36),
-            iconView.CenterXAnchor.ConstraintEqualTo(iconBadge.CenterXAnchor),
-            iconView.CenterYAnchor.ConstraintEqualTo(iconBadge.CenterYAnchor),
-            iconView.WidthAnchor.ConstraintEqualTo(18),
-            iconView.HeightAnchor.ConstraintEqualTo(18),
+            coverView.WidthAnchor.ConstraintEqualTo(30),
+            coverView.HeightAnchor.ConstraintEqualTo(42),
 
             titleRow.LeadingAnchor.ConstraintEqualTo(titleButton.LeadingAnchor),
             titleRow.TrailingAnchor.ConstraintEqualTo(titleButton.TrailingAnchor),
@@ -148,14 +153,24 @@ sealed class MiniPlayerBar : UIView
             nextButton.WidthAnchor.ConstraintEqualTo(44),
             nextButton.HeightAnchor.ConstraintEqualTo(44),
 
-            row.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,14),
-            row.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-14),
-            row.TopAnchor.ConstraintEqualTo(TopAnchor,6),
-            row.BottomAnchor.ConstraintEqualTo(BottomAnchor,-6)
+            row.LeadingAnchor.ConstraintEqualTo(card.LeadingAnchor,12),
+            row.TrailingAnchor.ConstraintEqualTo(card.TrailingAnchor,-8),
+            row.TopAnchor.ConstraintEqualTo(card.TopAnchor,6),
+            row.BottomAnchor.ConstraintEqualTo(card.BottomAnchor,-6)
         ]);
         titleButton.SetContentHuggingPriority(100,UILayoutConstraintAxis.Horizontal);
         titleButton.SetContentCompressionResistancePriority(250,UILayoutConstraintAxis.Horizontal);
         Refresh();
+    }
+
+    public override void LayoutSubviews()
+    {
+        base.LayoutSubviews();
+        backdrop.Layer.BorderColor=UIColor.Separator.CGColor;
+        if(card.Bounds.Width>0 && card.Bounds.Height>0) {
+            using var path=UIBezierPath.FromRoundedRect(card.Bounds,16f);
+            card.Layer.ShadowPath=path.CGPath;
+        }
     }
 
     sealed class MiniPlayMenuDelegate : UIContextMenuInteractionDelegate
@@ -174,8 +189,9 @@ sealed class MiniPlayerBar : UIView
     public void Refresh()
     {
         var player=AudioPlayer.Shared;
-        iconBadge.Hidden=UI.Large || !player.HasBook;
+        coverView.Hidden=UI.Large || !player.HasBook;
         if(player.CurrentBook is {} book) {
+            if(!coverView.Hidden) coverView.Image=BookArt.Cover(book.Id,book.Title,book.Cover,30f,42f);
             string chapterTitle=book.Chapters[player.Chapter].Title;
             titleLabel.Text=book.Title;
             titleLabel.TextColor=UIColor.Label;
@@ -187,6 +203,7 @@ sealed class MiniPlayerBar : UIView
             titleButton.AccessibilityHint="轻点打开正文页";
             titleButton.AccessibilityTraits=UIAccessibilityTrait.Button;
         } else {
+            coverView.Image=null;
             titleLabel.Text="未播放";
             titleLabel.TextColor=UIColor.SecondaryLabel;
             subtitleLabel.Text="";
@@ -199,9 +216,7 @@ sealed class MiniPlayerBar : UIView
             playButton.AccessibilityValue=null;
         }
         string playTitle=player.IsPlaying?"暂停":"播放";
-        playButton.SetTitle(playTitle,UIControlState.Normal);
-        playButton.AccessibilityLabel=playTitle;
-        playButton.LargeContentTitle=playTitle;
+        playButton.SetPillContent(playTitle,player.IsPlaying?"pause.fill":"play.fill");
         playButton.Enabled=player.HasBook;
         playButton.Alpha=player.HasBook?1f:0.45f;
         playButton.AccessibilityTraits=player.HasBook
@@ -219,7 +234,7 @@ sealed class MiniPlayerBar : UIView
 sealed class RootTabController : UITabBarController, IUINavigationControllerDelegate
 {
     readonly MiniPlayerBar miniBar=new();
-    const float BarHeight=60f;
+    const float BarHeight=68f;
     NSLayoutConstraint? playerBottom;
     bool barVisible=true;
 

@@ -6,29 +6,40 @@ using static State;
 
 sealed class AdjustableButton : UIButton
 {
+    readonly bool isPrimary;
     public Action<bool>? Adjust;
     public Func<bool>? MagicTap;
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
-        var font=UIFont.PreferredSubheadline ?? UI.BodyFont;
-        if(primary && font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-            UIFont.FromDescriptor(bold,0) is {} weighted)
-            font=weighted;
-        SetTitleColor(primary?UIColor.White:UIColor.Label,UIControlState.Normal);
-        BackgroundColor=primary?UIColor.FromRGB(0,86,179):UIColor.SecondarySystemFill;
-        Layer.CornerRadius=14;
-        Layer.MasksToBounds=true;
-        TitleLabel!.Font=font;
-        TitleLabel.AdjustsFontForContentSizeCategory=true;
+        isPrimary=primary;
+        var cfg=primary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration;
+        cfg.CornerStyle=UIButtonConfigurationCornerStyle.Capsule;
+        cfg.ContentInsets=new NSDirectionalEdgeInsets(8,12,8,12);
+        cfg.ImagePadding=5;
+        if(primary) {
+            cfg.BaseBackgroundColor=UIColor.FromRGB(0,86,179);
+            cfg.BaseForegroundColor=UIColor.White;
+        } else {
+            cfg.BaseForegroundColor=UIColor.Label;
+        }
+        Configuration=cfg;
         ShowsLargeContentViewer=true;
         AddInteraction(new UILargeContentViewerInteraction(null));
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
-        TitleLabel!.AdjustsFontSizeToFitWidth=true;
-        TitleLabel.MinimumScaleFactor=.55f;
-        WidthAnchor.ConstraintGreaterThanOrEqualTo(58).Active=true;
-        WidthAnchor.ConstraintLessThanOrEqualTo(96).Active=true;
+        WidthAnchor.ConstraintGreaterThanOrEqualTo(primary?68:58).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
+    }
+    public void SetPillContent(string title,string? symbol=null)
+    {
+        var cfg=Configuration ?? (isPrimary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration);
+        cfg.Title=title;
+        cfg.Image=(!UI.Large && !string.IsNullOrEmpty(symbol))
+            ? UIImage.GetSystemImage(symbol,UIImageSymbolConfiguration.Create(UIImageSymbolScale.Small))
+            : null;
+        Configuration=cfg;
+        AccessibilityLabel=title;
+        LargeContentTitle=title;
     }
     public override void AccessibilityIncrement()=>Adjust?.Invoke(true);
     public override void AccessibilityDecrement()=>Adjust?.Invoke(false);
@@ -58,9 +69,7 @@ partial class Reader
     int offset;
     void SetPlayTitle(string title)
     {
-        playButton.SetTitle(title,UIControlState.Normal);
-        playButton.AccessibilityLabel=title;
-        playButton.LargeContentTitle=title;
+        playButton.SetPillContent(title,title=="暂停"?"pause.fill":"play.fill");
     }
     void ClearPlayValue()=>playButton.AccessibilityValue=null;
     // VoiceOver may signal an unchanged adjustable value as a boundary.
@@ -110,7 +119,7 @@ partial class Reader
     {
         int index=(int)Unit;
         string label=(Unit.Seconds()>0?"约 ":"")+Choices[index];
-        distanceButton.SetTitle(Short[index],UIControlState.Normal);
+        distanceButton.SetPillContent(Short[index]);
         distanceButton.LargeContentTitle="快进/快退距离，"+label;
         distanceButton.AccessibilityLabel="快进/快退距离";
         distanceButton.AccessibilityValue=label;

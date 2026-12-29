@@ -102,18 +102,34 @@ partial class Reader : UITableViewController
             nav.PopToViewController(this,UI.Animate);
         });
     }
+    BookTheme.Palette CurrentPalette => BookTheme.ForOption(Screens.Option("paper",4));
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
         if(lifetime.IsCancellationRequested) {lifetime.Dispose();lifetime=new();}
         NavigationController?.SetToolbarHidden(false,false);
-        OverrideUserInterfaceStyle=Screens.Option("paper",3) switch {1=>UIUserInterfaceStyle.Light,2=>UIUserInterfaceStyle.Dark,_=>UIUserInterfaceStyle.Unspecified};
-        TableView.BackgroundColor=UIColor.SystemBackground;
+        var palette=CurrentPalette;
+        OverrideUserInterfaceStyle=palette.InterfaceStyle;
+        View!.BackgroundColor=palette.Background;
+        TableView.BackgroundColor=palette.Background;
         TableView.SeparatorStyle=UITableViewCellSeparatorStyle.None;
         NavigationItem.LargeTitleDisplayMode=UINavigationItemLargeTitleDisplayMode.Never;
+        bool warmPaper=Screens.Option("paper",4)==3;
+        if(warmPaper) {
+            var navAppearance=new UINavigationBarAppearance();
+            navAppearance.ConfigureWithDefaultBackground();
+            navAppearance.BackgroundColor=palette.Background.ColorWithAlpha(0.94f);
+            navAppearance.TitleTextAttributes=new UIStringAttributes {ForegroundColor=palette.Ink};
+            NavigationItem.StandardAppearance=navAppearance;
+            NavigationItem.ScrollEdgeAppearance=navAppearance;
+        } else {
+            NavigationItem.StandardAppearance=null;
+            NavigationItem.ScrollEdgeAppearance=null;
+        }
         if(NavigationController?.Toolbar is {} bar) {
             var appearance=new UIToolbarAppearance();
             appearance.ConfigureWithDefaultBackground();
+            if(warmPaper) appearance.BackgroundColor=palette.Background.ColorWithAlpha(0.94f);
             bar.StandardAppearance=appearance;
             bar.ScrollEdgeAppearance=appearance;
         }
@@ -291,11 +307,21 @@ partial class Reader : UITableViewController
 
     sealed class ChapterHeaderView : UITableViewHeaderFooterView
     {
+        readonly UILabel eyebrow=new() {
+            Font=UIFont.PreferredCaption1 ?? UI.BodyFont,
+            Lines=1,
+            AdjustsFontForContentSizeCategory=true,
+            IsAccessibilityElement=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
         readonly UILabel label=new() {
             Lines=0,
             LineBreakMode=UILineBreakMode.WordWrap,
             AdjustsFontForContentSizeCategory=true,
-            TextColor=UIColor.Label,
+            IsAccessibilityElement=false,
+            TranslatesAutoresizingMaskIntoConstraints=false
+        };
+        readonly UIView rule=new() {
             IsAccessibilityElement=false,
             TranslatesAutoresizingMaskIntoConstraints=false
         };
@@ -304,24 +330,38 @@ partial class Reader : UITableViewController
             IsAccessibilityElement=true;
             AccessibilityTraits=UIAccessibilityTrait.Header;
             AccessibilityIdentifier="reader.chapterTitle";
+            ContentView.AddSubview(eyebrow);
             ContentView.AddSubview(label);
+            ContentView.AddSubview(rule);
             var g=ContentView.LayoutMarginsGuide;
             NSLayoutConstraint.ActivateConstraints([
+                eyebrow.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
+                eyebrow.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
+                eyebrow.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,26),
                 label.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
                 label.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
-                label.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,22),
-                label.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-10)
+                label.TopAnchor.ConstraintEqualTo(eyebrow.BottomAnchor,4),
+                rule.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
+                rule.WidthAnchor.ConstraintEqualTo(44),
+                rule.HeightAnchor.ConstraintEqualTo(2),
+                rule.TopAnchor.ConstraintEqualTo(label.BottomAnchor,12),
+                rule.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-12)
             ]);
+            rule.Layer.CornerRadius=1;
         }
-        public void Configure(string title,nint section)
+        public void Configure(string title,nint section,int total,BookTheme.Palette palette)
         {
             Tag=section;
             var headingFont=UIFont.PreferredTitle2 ?? UI.BodyFont;
             if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
                 UIFont.FromDescriptor(bold,0) is {} weighted)
                 headingFont=weighted;
+            eyebrow.Text=$"第 {(int)section+1} / {total} 章";
+            eyebrow.TextColor=palette.Muted;
             label.Font=headingFont;
             label.Text=title;
+            label.TextColor=palette.Ink;
+            rule.BackgroundColor=palette.Rule;
             IsAccessibilityElement=true;
             AccessibilityTraits=UIAccessibilityTrait.Header;
             AccessibilityLabel=title;
@@ -332,16 +372,20 @@ partial class Reader : UITableViewController
     {
         var header=table.DequeueReusableHeaderFooterView("chapter") as ChapterHeaderView
             ?? new ChapterHeaderView(new NSString("chapter"));
-        header.Configure(book.Chapters[section].Title,section);
+        header.Configure(book.Chapters[section].Title,section,book.Chapters.Length,CurrentPalette);
         return header;
     }
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
         int n=path.Row,c=path.Section;
+        var palette=CurrentPalette;
         if(!ready.Contains(c)) {
             var stub=table.DequeueReusableCell("load")??new UITableViewCell(UITableViewCellStyle.Default,"load");
             string label=failed.Contains(c)?"加载失败，轻点重试":"正在加载章节";
-            stub.ContentConfiguration=UI.Text(label);
+            var sc=UI.Text(label);
+            sc.TextProperties.Color=palette.Muted;
+            stub.ContentConfiguration=sc;
+            stub.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
             stub.IsAccessibilityElement=true;
             stub.AccessibilityLabel=label;
             stub.AccessibilityTraits=UIAccessibilityTrait.Button;
@@ -352,12 +396,12 @@ partial class Reader : UITableViewController
         var font=Screens.Option("font",3) switch {
             1=>UIFont.PreferredTitle3 ?? UI.BodyFont,2=>UIFont.PreferredTitle2 ?? UI.BodyFont,_=>UI.BodyFont
         };
-        var style=new NSMutableParagraphStyle {LineHeightMultiple=1.38f,LineBreakMode=UILineBreakMode.WordWrap};
+        var style=new NSMutableParagraphStyle {LineHeightMultiple=1.48f,LineBreakMode=UILineBreakMode.WordWrap};
         var content=UI.Text(text);
         content.AttributedText=new NSAttributedString(text,new UIStringAttributes {
-            Font=font,ForegroundColor=UIColor.Label,ParagraphStyle=style
+            Font=font,ForegroundColor=palette.Ink,ParagraphStyle=style
         });
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(10,UI.Large?12:20,10,UI.Large?12:20);
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(11,UI.Large?12:22,11,UI.Large?12:22);
         cell.ContentConfiguration=content;
         cell.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
         cell.PreservesSuperviewLayoutMargins=true;

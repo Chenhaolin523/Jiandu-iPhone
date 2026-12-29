@@ -319,7 +319,11 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             : (table.DequeueReusableCell("result") ?? new UITableViewCell(UITableViewCellStyle.Default,"result"));
         if(cell is AdjustableCell adj) adj.Adjust=item.Adjust;
         var content=UI.Text(item.Name,item.Detail);
-        if(item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
+        if(item.Symbol=="book.closed" && !UI.Large && table.Bounds.Width>=360) {
+            content.Image=BookArt.Cover("online:"+item.Name,item.Name,null,44f,60f);
+            content.ImageProperties.MaximumSize=new CGSize(44,60);
+            content.ImageProperties.CornerRadius=6;
+        } else if(item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
             content.Image=UIImage.GetSystemImage(sym);
             content.ImageProperties.TintColor=UIColor.SystemBlue;
             content.ImageProperties.MaximumSize=new CGSize(24,24);
@@ -332,7 +336,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             cell.Accessory=UITableViewCellAccessory.None;
         } else {
             cell.AccessoryView=null;
-            cell.Accessory=UITableViewCellAccessory.None;
+            cell.Accessory=(item.Run!=null && item.Adjust==null) ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None;
         }
         cell.SelectionStyle=item.Run==null?UITableViewCellSelectionStyle.None:UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;
