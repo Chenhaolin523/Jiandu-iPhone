@@ -16,7 +16,7 @@ partial class Reader : UITableViewController
     NSTimer? focusCommit,chapterAnnounce;
     int chapter,row;
     long started;
-    bool active,commitReadingPosition;
+    bool active,commitReadingPosition,markedOpened;
     bool reflowing;
     double priorWidth,lastReadingY;
     readonly UIBarButtonItem previous,next,more;
@@ -175,6 +175,10 @@ partial class Reader : UITableViewController
         AttachAudio();
         State.MagicTap=PerformMagicTap;
         UpdateReadingClock();
+        if(!markedOpened) {
+            markedOpened=true;
+            Db.MarkOpened(book.Id);
+        }
         Save(row,true);
         Reveal(!IsPlayingThisBook);
         lastReadingY=TableView.ContentOffset.Y;

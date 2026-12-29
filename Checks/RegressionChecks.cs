@@ -244,18 +244,22 @@ static class RegressionChecks
         check(library.ReadChapter("test",0,online.Chapters[0].Url)==null,"移除书籍清除章节缓存");
         var trackedOnline=new Book("hist-1","远山来信","作者甲",[new("第一章",["甲"],"https://book.invalid/1"),new("第二章",["乙"],"https://book.invalid/2")],"https://book.invalid","https://book.invalid/book1",Intro:"简介");
         library.Save(trackedOnline);
+        const long openedAt=1767000000000L;
+        library.MarkOpened(trackedOnline.Id,openedAt);
         library.RecordHistory(trackedOnline,1,0);
         library.Count(trackedOnline.Id,45);
         library.RecordHistory(book,0,0); // local book should not be stored in online restore history
         library.Delete(trackedOnline.Id);
         var history=library.History();
         check(history.Count==1 && history[0].Id=="hist-1" && history[0].At.Chapter==1 && history[0].Seconds==45 &&
+            history[0].LastOpened==openedAt &&
             history[0].Source=="https://book.invalid" && history[0].Url=="https://book.invalid/book1",
             "在线书籍播放或滚动后写入阅读历史，从书架移除后仍保留并可恢复");
         library.RestoreHistory(trackedOnline,history.Single());
         var restored=library.Shelf().Single(x=>x.Id==trackedOnline.Id);
-        check(restored.At.Chapter==1 && restored.Seconds==45 && library.History().Single().Seconds==45,
-            "恢复在线书籍后时长不重复累加");
+        check(restored.At.Chapter==1 && restored.Seconds==45 && library.History().Single().Seconds==45 &&
+            restored.LastOpened==openedAt,
+            "恢复在线书籍后时长不重复累加且保留最后一次打开时间");
         library.Count(trackedOnline.Id,12);
         library.Delete(trackedOnline.Id);
         check(library.History().Single().Seconds==57,"重复移除后只增加实际阅读时间");

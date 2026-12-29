@@ -6,12 +6,16 @@ namespace ReadBox;
 
 public record Position(int Chapter, int Row, long Modified);
 public record Mark(int Chapter, int Row, string Label);
-public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source)
+public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source, long Opened = 0)
 {
+    public long LastOpened => Opened > 0 ? Opened : At.Modified;
     public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
         Author.Contains(query,StringComparison.OrdinalIgnoreCase);
 }
-public record HistoryItem(string Id, string Title, string Author, string Source, string Url, string Intro, int Count, Position At, long Seconds);
+public record HistoryItem(string Id, string Title, string Author, string Source, string Url, string Intro, int Count, Position At, long Seconds, long Opened = 0)
+{
+    public long LastOpened => Opened > 0 ? Opened : At.Modified;
+}
 public record Progress(string Id, Position At, Mark[] Marks);
 public record Snapshot(int Version, Progress[] Books);
 [JsonSerializable(typeof(Book))]
@@ -31,17 +35,25 @@ public sealed class Library : IDisposable
         Run("""
         CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,title TEXT,author TEXT,grp TEXT DEFAULT '',
           count INTEGER,chapter INTEGER DEFAULT 0,rownum INTEGER DEFAULT 0,modified INTEGER DEFAULT 0,
-          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB);
+          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
         CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,title TEXT NOT NULL,author TEXT NOT NULL,
           source TEXT NOT NULL,url TEXT NOT NULL,intro TEXT NOT NULL DEFAULT '',count INTEGER NOT NULL DEFAULT 0,
           chapter INTEGER NOT NULL DEFAULT 0,rownum INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0,
-          seconds INTEGER NOT NULL DEFAULT 0);
+          seconds INTEGER NOT NULL DEFAULT 0,opened INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS search_history(scope TEXT NOT NULL,term TEXT NOT NULL,modified INTEGER NOT NULL,
           PRIMARY KEY(scope,term));
         """);
+        EnsureColumn("books","opened","INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("history","opened","INTEGER NOT NULL DEFAULT 0");
+    }
+    void EnsureColumn(string table,string column,string definition)
+    {
+        var cols=Rows($"PRAGMA table_info({table})",r=>r.GetString(1));
+        if(!cols.Contains(column,StringComparer.OrdinalIgnoreCase))
+            Run($"ALTER TABLE {table} ADD COLUMN {column} {definition}");
     }
 
     SqliteCommand Command(string sql, params object?[] args)
@@ -144,9 +156,9 @@ public sealed class Library : IDisposable
     public Position? ShelfPosition(string id)=>Rows(
         "SELECT chapter,rownum,modified FROM books WHERE id=@p0",
         r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),id).SingleOrDefault();
-    public List<Entry> Shelf() => Rows("SELECT id,title,author,grp,count,chapter,rownum,modified,seconds,cover,source FROM books ORDER BY modified DESC,title",
+    public List<Entry> Shelf() => Rows("SELECT id,title,author,grp,count,chapter,rownum,modified,seconds,cover,source,opened FROM books ORDER BY modified DESC,title",
         r => new Entry(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
-            new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.IsDBNull(9)? null : (byte[])r[9],r.GetString(10)));
+            new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.IsDBNull(9)? null : (byte[])r[9],r.GetString(10),r.IsDBNull(11)? 0 : r.GetInt64(11)));
     public void SaveChapter(string id,int index,Chapter chapter)
     {
         if(chapter.Paragraphs.Length==0) throw new InvalidDataException("章节为空。");
@@ -181,32 +193,41 @@ public sealed class Library : IDisposable
         Run("UPDATE books SET seconds=seconds+@p1 WHERE id=@p0",id,delta);
         Run("UPDATE history SET seconds=seconds+@p1 WHERE id=@p0",id,delta);
     }
+    public void MarkOpened(string id,long? timestampMs=null)
+    {
+        long now=timestampMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Run("UPDATE books SET opened=@p1 WHERE id=@p0",id,now);
+        Run("UPDATE history SET opened=@p1 WHERE id=@p0",id,now);
+    }
     public void RecordHistory(Book book,int chapter,int row)
     {
         if(string.IsNullOrWhiteSpace(book.Source) || string.IsNullOrWhiteSpace(book.Url)) return;
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         long currentSeconds=Rows("SELECT seconds FROM books WHERE id=@p0",r=>r.GetInt64(0),book.Id).SingleOrDefault();
+        long currentOpened=Rows("SELECT opened FROM books WHERE id=@p0",r=>r.IsDBNull(0)?0:r.GetInt64(0),book.Id).SingleOrDefault();
+        long openedStamp=currentOpened>0?currentOpened:now;
         Run("""
-            INSERT INTO history(id,title,author,source,url,intro,count,chapter,rownum,modified,seconds)
-            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10)
+            INSERT INTO history(id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened)
+            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11)
             ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,source=excluded.source,
             url=excluded.url,intro=excluded.intro,count=excluded.count,chapter=excluded.chapter,
-            rownum=excluded.rownum,modified=excluded.modified,seconds=max(history.seconds,excluded.seconds)
+            rownum=excluded.rownum,modified=excluded.modified,seconds=max(history.seconds,excluded.seconds),
+            opened=max(history.opened,excluded.opened)
             """,book.Id,book.Title,book.Author,book.Source,book.Url,book.Intro,book.Chapters.Length,
-            Math.Max(0,chapter),Math.Max(0,row),now,currentSeconds);
+            Math.Max(0,chapter),Math.Max(0,row),now,currentSeconds,openedStamp);
     }
     public List<HistoryItem> History() => Rows(
-        "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds FROM history ORDER BY modified DESC,title",
+        "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened FROM history ORDER BY COALESCE(NULLIF(opened,0),modified) DESC,title",
         r=>new HistoryItem(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
-            r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10)));
+            r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10),r.IsDBNull(11)?0:r.GetInt64(11)));
     public void RestoreHistory(Book book,HistoryItem item) => Atomic(()=> {
         if(book.Id!=item.Id || book.Source!=item.Source || book.Url!=item.Url)
             throw new InvalidDataException("书籍来源已改变，请重新搜索此书。");
         if(Rows("SELECT id FROM books WHERE id=@p0",r=>r.GetString(0),book.Id).Count!=0)
             throw new InvalidOperationException("此书已在书架中，请直接打开。");
         SaveCore(book);
-        Move(book.Id,Math.Clamp(item.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,item.At.Row));
-        Run("UPDATE books SET seconds=@p1 WHERE id=@p0",book.Id,item.Seconds);
+        Set(book.Id,new(Math.Clamp(item.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,item.At.Row),item.At.Modified));
+        Run("UPDATE books SET seconds=@p1,opened=@p2 WHERE id=@p0",book.Id,item.Seconds,item.LastOpened);
     });
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
     public List<string> SearchHistory(string scope,int limit=50) => Rows(

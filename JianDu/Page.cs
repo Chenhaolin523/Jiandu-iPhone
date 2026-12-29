@@ -15,6 +15,19 @@ static class UI
     }
     public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
     public static bool Large => BodyFont.PointSize >= 26;
+    // Formats a Unix millisecond timestamp using iOS system locale, time zone, and 12h/24h preference.
+    public static string FormatSystemTime(long unixMs)
+    {
+        NSTimeZone.ResetSystemTimeZone();
+        using var formatter=new NSDateFormatter {
+            Locale=NSLocale.AutoUpdatingCurrentLocale,
+            TimeZone=NSTimeZone.LocalTimeZone,
+            DateStyle=NSDateFormatterStyle.Short,
+            TimeStyle=NSDateFormatterStyle.Short
+        };
+        using var date=NSDate.FromTimeIntervalSince1970(unixMs/1000.0);
+        return formatter.ToString(date);
+    }
     public static void Layout(UITableView table)
     {
         table.RowHeight=UITableView.AutomaticDimension;
@@ -424,7 +437,7 @@ class Page : UITableViewController
     readonly List<Section> sections=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
-    NSObject? fontObserver;
+    NSObject? fontObserver,localeObserver,timeObserver;
     (string Name,string? Detail,int Section,int Row)? returnTarget;
     (int Section,int Row)? initialTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
@@ -477,6 +490,10 @@ class Page : UITableViewController
             if(first!=null && first.Section<sections.Count && first.Row<sections[first.Section].Items.Count)
                 TableView.ScrollToRow(first,UITableViewScrollPosition.Top,false);
         });
+        localeObserver?.Dispose();
+        localeObserver=NSLocale.Notifications.ObserveCurrentLocaleDidChange((_,_)=>BeginInvokeOnMainThread(Refresh));
+        timeObserver?.Dispose();
+        timeObserver=UIApplication.Notifications.ObserveSignificantTimeChange((_,_)=>BeginInvokeOnMainThread(Refresh));
         Refresh();
     }
     public override void ViewDidAppear(bool animated)
@@ -514,6 +531,8 @@ class Page : UITableViewController
     {
         base.ViewDidDisappear(animated);
         fontObserver?.Dispose();fontObserver=null;
+        localeObserver?.Dispose();localeObserver=null;
+        timeObserver?.Dispose();timeObserver=null;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
     public void Refresh()

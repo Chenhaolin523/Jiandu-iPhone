@@ -215,11 +215,11 @@ static class Screens
 
     static Page HistoryPage()=>new("阅读历史",q=>{
         var shelfMap=Db.Shelf().ToDictionary(e=>e.Id);
-        var activeItems=shelfMap.Values.Where(e=>e.At.Modified>0)
-            .Select(e=>(Modified:e.At.Modified,Entry:(Entry?)e,Removed:(HistoryItem?)null));
+        var activeItems=shelfMap.Values.Where(e=>e.LastOpened>0)
+            .Select(e=>(Opened:e.LastOpened,Entry:(Entry?)e,Removed:(HistoryItem?)null));
         var removedItems=Db.History().Where(h=>!shelfMap.ContainsKey(h.Id))
-            .Select(h=>(Modified:h.At.Modified,Entry:(Entry?)null,Removed:(HistoryItem?)h));
-        var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Modified).ToArray();
+            .Select(h=>(Opened:h.LastOpened,Entry:(Entry?)null,Removed:(HistoryItem?)h));
+        var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Opened).ToArray();
         if(merged.Length==0) {
             q.Add("暂无阅读历史");
             return;
@@ -227,11 +227,11 @@ static class Screens
         foreach(var item in merged) {
             if(item.Entry is {} entry) {
                 q.Add(entry.Title,()=>OpenDetail(q,entry.Id),
-                    DateTimeOffset.FromUnixTimeMilliseconds(entry.At.Modified).LocalDateTime.ToString("g")+" · "+Duration(entry.Seconds),
+                    UI.FormatSystemTime(entry.LastOpened),
                     entry.Cover,bookKey:entry.Id);
             } else if(item.Removed is {} removed) {
                 var h=removed;
-                string time=h.At.Modified>0?DateTimeOffset.FromUnixTimeMilliseconds(h.At.Modified).LocalDateTime.ToString("g")+"，":"";
+                string time=h.LastOpened>0?UI.FormatSystemTime(h.LastOpened)+" · ":"";
                 string detail=$"{time}第 {h.At.Chapter+1} 章，已从书架移除 · 轻点恢复";
                 void RestoreBook()=>q.Work($"正在恢复《{h.Title}》",async ct=>{
                     var src=Db.Sources().FirstOrDefault(s=>s.Url==h.Source);
@@ -248,7 +248,6 @@ static class Screens
                     UI.SuccessHaptic();
                     q.Refresh();
                     UI.Say($"已将《{loaded.Title}》恢复到书架");
-                    if(q.NavigationController?.TopViewController==q) q.Push(Detail(loaded));
                 });
                 var options=new Page.Option[] {
                     new("恢复到书架",RestoreBook),
