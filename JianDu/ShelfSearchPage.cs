@@ -16,7 +16,8 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     public ShelfSearchPage(Action shelfChanged) : base(UITableViewStyle.InsetGrouped)
     {
         Title="搜索书架";
-        NavigationItem.BackButtonTitle="返回";
+        NavigationItem.BackButtonTitle="搜索";
+        NavigationItem.HidesBackButton=true;
         onShelfChanged=shelfChanged;
         searchBar=new UISearchBar(new CGRect(0,0,320,56)) {
             Placeholder="输入书名或作者搜索书架",
@@ -108,7 +109,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             if(NavigationController?.TopViewController!=this) return;
             void Choose(Page q,int section,int r)=>Screens.Read(q,b,section,r);
             this.Push(target switch {
-                "目录"=>Screens.Contents(b,Choose),
+                "目录"=>Screens.Contents(b,Choose,c),
                 "书签"=>Screens.Marks(b,Choose),
                 "详情"=>Screens.Detail(b),
                 _=>new Reader(b,c,e.At.Row)

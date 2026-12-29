@@ -113,17 +113,18 @@ partial class Reader
     public override nint NumberOfSections(UITableView table)=>book.Chapters.Length;
     public override nint RowsInSection(UITableView table,nint section)=>
         ready.Contains((int)section)?book.Chapters[section].Paragraphs.Length:1;
-    void Reveal(bool focus)
+    void Reveal(bool focus,bool alignTop=false)
     {
         var path=NSIndexPath.FromRowSection(row,chapter);
-        TableView.ScrollToRow(path,focus?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,false);
-        if(!focus) return;
-        TableView.LayoutIfNeeded();
-        if(row==0) {
+        TableView.ScrollToRow(path,(focus || alignTop)?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,false);
+        if(row==0 && (focus || alignTop)) {
+            TableView.LayoutIfNeeded();
             var top=TableView.RectForHeaderInSection(chapter).Y;
             ScrollTo(top);
         }
+        if(!focus) return;
         if(!UIAccessibility.IsVoiceOverRunning) return;
+        TableView.LayoutIfNeeded();
         UIView? target=row==0?TableView.GetHeaderView(chapter):null;
         target??=TableView.CellAt(path);
         if(target!=null) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,target);

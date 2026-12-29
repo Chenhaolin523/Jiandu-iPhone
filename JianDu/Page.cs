@@ -240,13 +240,19 @@ class Page : UITableViewController
     CancellationTokenSource? busy;
     NSObject? fontObserver;
     (string Name,string? Detail,int Section,int Row)? returnTarget;
+    (int Section,int Row)? initialTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
     public bool HasRows => sections.Any(s=>s.Items.Count>0);
     public Page(string title,Action<Page> contents) : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
         build=contents;
-        NavigationItem.BackButtonTitle="返回";
+        // Let UIKit use each screen's own Title for the child page's back button (e.g. "书架，返回按钮", "设置，返回按钮").
+    }
+    public Page FocusRowOnOpen(int row,int section=0)
+    {
+        initialTarget=(section,row);
+        return this;
     }
     public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false)
     {
@@ -285,6 +291,19 @@ class Page : UITableViewController
     public override void ViewDidAppear(bool animated)
     {
         base.ViewDidAppear(animated);
+        if(initialTarget is { } initial) {
+            initialTarget=null;
+            if(initial.Section>=0 && initial.Section<sections.Count &&
+               initial.Row>=0 && initial.Row<sections[initial.Section].Items.Count) {
+                var path=NSIndexPath.FromRowSection(initial.Row,initial.Section);
+                TableView.ScrollToRow(path,UITableViewScrollPosition.Middle,false);
+                TableView.LayoutIfNeeded();
+                if(UIAccessibility.IsVoiceOverRunning && TableView.CellAt(path) is { } cell)
+                    UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,cell);
+            }
+            returnTarget=null;
+            return;
+        }
         if (returnTarget is { } previous && UIAccessibility.IsVoiceOverRunning && HasRows) {
             (int s,int r)? match=null;
             for(int s=0;s<sections.Count && match==null;s++)

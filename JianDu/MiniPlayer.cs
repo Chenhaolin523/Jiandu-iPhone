@@ -217,7 +217,10 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         ViewControllers=controllers;
         UpdateMiniBarVisibility();
     }
-    void OnAudioChanged()=>BeginInvokeOnMainThread(miniBar.Refresh);
+    void OnAudioChanged()=>BeginInvokeOnMainThread(()=>{
+        miniBar.Refresh();
+        UpdateMiniBarVisibility();
+    });
     void OnAudioNotice(string title,string text)=>BeginInvokeOnMainThread(()=>{
         var target=(SelectedViewController as UINavigationController)?.TopViewController ?? SelectedViewController ?? this;
         target.Notice(title,text);
@@ -249,7 +252,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     void UpdateMiniBarVisibility(UIViewController? incoming=null)
     {
         var activeTop=incoming ?? (SelectedViewController as UINavigationController)?.TopViewController;
-        bool show=activeTop!=null && !activeTop.HidesBottomBarWhenPushed;
+        bool show=activeTop!=null && !activeTop.HidesBottomBarWhenPushed && AudioPlayer.Shared.HasActiveSession;
         barVisible=show;
         miniBar.Hidden=!show;
         miniBar.AccessibilityElementsHidden=!show;

@@ -23,15 +23,10 @@ static class Preview
                 var player=tabs.MiniBar;
                 var bar=tabs.TabBar;
                 if(page.Title!=new[]{"书架","发现","设置"}[i] || page.TableView.VisibleCells.Length==0 ||
-                   player.Window!=window || player.Hidden || player.AccessibilityElementsHidden ||
+                   player.Window!=window || !player.Hidden || !player.AccessibilityElementsHidden ||
                    bar.Window!=window || bar.Hidden)
-                    throw new Exception($"Tab {i} did not appear with its mini player");
-                var p=player.ConvertRectToView(player.Bounds,window);
-                var b=bar.ConvertRectToView(bar.Bounds,window);
-                log.Add($"{page.Title} player={p} tabBar={b}");
-                if(p.Height<44 || p.Width<200 || p.Y<0 || p.Y+p.Height>b.Y+1 ||
-                   nav.AdditionalSafeAreaInsets.Bottom+1<p.Height)
-                    throw new Exception("Player or tab bar overlaps: "+log[^1]);
+                    throw new Exception($"Tab {i} did not appear cleanly without idle mini player");
+                log.Add($"{page.Title} tabBar={bar.ConvertRectToView(bar.Bounds,window)}");
             }
             var book=State.Db.Open(Book.Sample.Id);
             if(book.Chapters.Length!=2 || book.Chapters[1].Paragraphs.Length!=3)
@@ -52,10 +47,23 @@ static class Preview
             if(shelf.TopViewController is not Reader reader || reader.TableView.VisibleCells.Length==0 ||
                !tabs.MiniBar.Hidden || !tabs.MiniBar.AccessibilityElementsHidden)
                 throw new Exception("Cannot open reader or hide mini player");
+            if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Failed to start audio session");
+            await Task.Delay(150);
+            if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Failed to pause audio session");
             shelf.PopToRootViewController(false);
             await Task.Delay(700);
+            window.LayoutIfNeeded();
             if(tabs.MiniBar.Hidden || tabs.MiniBar.AccessibilityElementsHidden || shelf.TopViewController?.Title!="书架")
-                throw new Exception("Mini player missing on return to shelf");
+                throw new Exception("Mini player missing while audio session is active");
+            var pRect=tabs.MiniBar.ConvertRectToView(tabs.MiniBar.Bounds,window);
+            var bRect=tabs.TabBar.ConvertRectToView(tabs.TabBar.Bounds,window);
+            if(pRect.Height<44 || pRect.Width<200 || pRect.Y<0 || pRect.Y+pRect.Height>bRect.Y+1 ||
+               shelf.AdditionalSafeAreaInsets.Bottom+1<pRect.Height)
+                throw new Exception($"Player or tab bar overlaps: player={pRect} tabBar={bRect}");
+            AudioPlayer.Shared.Stop();
+            await Task.Delay(300);
+            if(!tabs.MiniBar.Hidden || !tabs.MiniBar.AccessibilityElementsHidden)
+                throw new Exception("Mini player remained visible after releasing audio session");
             var resumed=State.Db.Shelf().Single(e=>e.Id==book.Id).At;
             if(resumed.Chapter!=saved.Chapter || resumed.Row!=saved.Row)
                 throw new Exception("Returning to the shelf changed saved position");
@@ -128,8 +136,8 @@ static class Preview
             var first=reader.TableView.VisibleCells[0];
             if(first.AccessibilityTraits!=UIAccessibilityTrait.StaticText || !string.IsNullOrEmpty(first.AccessibilityHint))
                 throw new Exception("Unexpected paragraph role or hint");
-            if(first.AccessibilityCustomActions is not {Length:>=3} || reader.ToolbarItems is not {Length:>=2})
-                throw new Exception("Missing reader controls");
+            if(first.AccessibilityCustomActions is {Length:>0} || reader.ToolbarItems is not {Length:>=2})
+                throw new Exception("Unexpected reader paragraph rotor actions or missing toolbar controls");
             await reader.VerifyReading();
             report.Add("Continuous chapter sections, previous chapter and adjustable buttons OK");
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap failed");

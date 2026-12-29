@@ -30,12 +30,14 @@ sealed class AudioPlayer
     SpeechEvents? synthDelegate;
     AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep;
+    NSTimer? sleep,idleRelease;
     long speechSession,deadline,lastAutoResume,sampleTime,listenStarted;
     int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes,sampleOffset,utteranceOrigin;
     double measuredRate;
     bool speaking,paused,ownsSession,resumeAfterCall,interrupted,needsRestart;
     const int Lookahead=4;
+    // Release the system audio session and hide the mini player after 10 minutes paused.
+    const double IdlePauseMinutes=10;
 
     public Book? CurrentBook {get;private set;}
     public int Chapter {get;private set;}
@@ -45,6 +47,7 @@ sealed class AudioPlayer
     public bool Paused => paused;
     public bool IsPlaying => speaking && !paused;
     public bool HasBook => CurrentBook!=null;
+    public bool HasActiveSession => ownsSession && speaking && CurrentBook!=null;
     public bool CanNextChapter => CurrentBook!=null && Chapter+1<CurrentBook.Chapters.Length;
     public bool IsBusy => loading!=null;
     public bool Interrupted => interrupted;
@@ -81,6 +84,21 @@ sealed class AudioPlayer
                 Pause();
             });
         }));
+        audioObservers.Add(AVAudioSession.Notifications.ObserveMediaServicesWereReset((_,_)=>{
+            Dispatch(()=>Stop());
+        }));
+    }
+    void CancelIdleRelease()
+    {
+        idleRelease?.Invalidate();idleRelease?.Dispose();idleRelease=null;
+    }
+    void ScheduleIdleRelease()
+    {
+        CancelIdleRelease();
+        idleRelease=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(IdlePauseMinutes),_=>{
+            idleRelease=null;
+            if(speaking && paused) Stop();
+        });
     }
 
     static void Dispatch(Action action)=>NSRunLoop.Main.BeginInvokeOnMainThread(action);
@@ -128,6 +146,7 @@ sealed class AudioPlayer
             needsRestart=true;
             RecordListenTime();
             ResetSynth();
+            ScheduleIdleRelease();
             UpdateNowPlaying();
             NotifyState();
         } else {
@@ -138,6 +157,9 @@ sealed class AudioPlayer
                 rapidAutoResumes=now-lastAutoResume<5000?rapidAutoResumes+1:1;
                 lastAutoResume=now;
                 if(rapidAutoResumes<=3) Resume();
+            } else if(paused && !mayResume && AVAudioSession.SharedInstance().OtherAudioPlaying) {
+                // Another app took ownership of the system audio channel; release ours immediately.
+                Stop();
             }
         }
     }
@@ -266,6 +288,7 @@ sealed class AudioPlayer
         needsRestart=true;
         RecordListenTime();
         ResetSynth();
+        ScheduleIdleRelease();
         UpdateNowPlaying();
         NotifyState();
     }
@@ -277,6 +300,7 @@ sealed class AudioPlayer
     public void Resume()
     {
         if(!paused || interrupted || !speaking || CurrentBook==null || Expired() || !Activate()) return;
+        CancelIdleRelease();
         paused=false;
         listenStarted=Environment.TickCount64;
         Db.RecordHistory(CurrentBook,Chapter,Row);
@@ -288,6 +312,7 @@ sealed class AudioPlayer
     public void Start(Book book,int c,int n,int startAt=0)
     {
         if(loading!=null && IsBook(book.Id)) return;
+        CancelIdleRelease();
         Stop(deactivateSession:false,clearBook:false);
         CurrentBook=book;
         Chapter=Math.Clamp(c,0,book.Chapters.Length-1);
@@ -460,9 +485,10 @@ sealed class AudioPlayer
             if(!listening) UI.Say(targetChapter<0?"已是第一章":"已是最后一章");
             return;
         }
-        if(loading!=null) { UI.Say("正在加载章节"); return; }
+        // Cancel any in-flight chapter load so consecutive Next/Previous chapter taps always take effect.
+        if(loading is {} previous) { loading=null; previous.Cancel(); }
         bool wasPlaying=listening || IsPlaying;
-        if(wasPlaying) { needsRestart=true; ResetSynth(); }
+        if(wasPlaying) { CancelIdleRelease(); needsRestart=true; ResetSynth(); }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         try {
@@ -568,6 +594,7 @@ sealed class AudioPlayer
     public void Stop(bool clearBook=false)=>Stop(deactivateSession:true,clearBook:clearBook);
     void Stop(bool deactivateSession,bool clearBook)
     {
+        CancelIdleRelease();
         sleep?.Invalidate();sleep?.Dispose();sleep=null;deadline=0;
         if(loading is {} request) { loading=null; request.Cancel(); }
         RecordListenTime();

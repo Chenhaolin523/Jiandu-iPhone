@@ -147,7 +147,6 @@ sealed class SourceCheckDetailPage : UITableViewController
     {
         Title="书源检查明细";
         HidesBottomBarWhenPushed=true;
-        NavigationItem.BackButtonTitle="返回";
         items=results.ToList();
         onMutated=mutated;
         selectAllButton=new UIBarButtonItem("全选",UIBarButtonItemStyle.Plain,(_,_)=>ToggleSelectAll()) {

@@ -120,7 +120,7 @@ static class Screens
                     if(p.NavigationController?.TopViewController!=p) return;
                     void Choose(Page q,int section,int r)=>Read(q,b,section,r);
                     p.Push(target switch {
-                        "目录"=>Contents(b,Choose),"书签"=>Marks(b,Choose),
+                        "目录"=>Contents(b,Choose,c),"书签"=>Marks(b,Choose),
                         "详情"=>Detail(b),_=>new Reader(b,c,e.At.Row)
                     });
                 });
@@ -145,7 +145,7 @@ static class Screens
         if(!string.IsNullOrWhiteSpace(b.Author)) p.Add("作者",null,b.Author,symbol:"person");
         p.Add("简介",null,string.IsNullOrWhiteSpace(b.Intro)?"无":b.Intro,symbol:"text.alignleft");
         p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>Read(p,b,chapter,e.At.Row,explicitLocation:false),b.Chapters[chapter].Title,symbol:"book.fill");
-        p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r))),$"共 {e.Count} 章",symbol:"list.bullet");
+        p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r),chapter)),$"共 {e.Count} 章",symbol:"list.bullet");
         p.Add("书签",()=>p.Push(Marks(b,(q,c,r)=>Read(q,b,c,r))),$"{Db.Marks(id).Count} 个",symbol:"bookmark");
         p.Add("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{ Db.Group(id,g);p.Refresh(); }),e.Group,symbol:"folder");
         if (b.Source!="") {
@@ -187,12 +187,17 @@ static class Screens
         await Storage(db=>{db.SaveChapter(b.Id,c,loaded);return true;},ct);
         b.Chapters[c]=loaded;
     }
-    public static Page Contents(Book b,Action<Page,int,int> choose) => new("目录",p=>{
-        for(int i=0;i<b.Chapters.Length;i++){
-            int c=i;
-            p.Add(b.Chapters[c].Title,()=>choose(p,c,0));
-        }
-    });
+    public static Page Contents(Book b,Action<Page,int,int> choose,int currentChapter=-1)
+    {
+        var page=new Page("目录",p=>{
+            for(int i=0;i<b.Chapters.Length;i++){
+                int c=i;
+                p.Add(b.Chapters[c].Title,()=>choose(p,c,0),selected:c==currentChapter);
+            }
+        });
+        if(currentChapter>=0 && currentChapter<b.Chapters.Length) page.FocusRowOnOpen(currentChapter);
+        return page;
+    }
     public static Page Marks(Book b,Action<Page,int,int> choose) => new("书签",p=>{
         foreach(var mark in Db.Marks(b.Id).Where(m=>m.Chapter<b.Chapters.Length))
             p.Add($"{b.Chapters[mark.Chapter].Title}，第 {mark.Row+1} 段",()=>choose(p,mark.Chapter,mark.Row),mark.Label);
@@ -256,7 +261,7 @@ static class Screens
         p.Add("WebDAV 同步",()=>p.Push(Sync()),symbol:"icloud");
         p.Add("阅读历史",()=>p.Push(HistoryPage()),symbol:"clock");
         p.Header("使用帮助");
-        p.Add("阅读正文时，点按段落打开操作。旁白用户也可以通过转子选择书签和朗读。");
+        p.Add("阅读正文时，点按段落可添加书签或从本段朗读，也可以通过顶部目录和底部工具栏控制章节与朗读。");
         p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏或离开正文页后仍可继续，可通过底部迷你播放器控制朗读或返回正文。");
     });
 

@@ -22,6 +22,7 @@ partial class Reader
             }
         }
         SyncPlayButton();
+        SyncChapterButtons();
     }
     bool AdoptChapter(Book current,int c)
     {
@@ -49,6 +50,7 @@ partial class Reader
         chapter=c;
         row=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
         offset=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[row].Length-1));
+        SyncChapterButtons();
         if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) Reveal(false);
     });
     void SyncPlayButton()

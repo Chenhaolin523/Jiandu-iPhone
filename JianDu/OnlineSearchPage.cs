@@ -36,7 +36,9 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
-        NavigationItem.BackButtonTitle="返回";
+        // Opening a book from search reads "搜索，返回按钮"; hide redundant left back button while search bar Cancel is present.
+        NavigationItem.BackButtonTitle=category==null?"搜索":title;
+        if(category==null) NavigationItem.HidesBackButton=true;
         this.sources=sources;
         this.previous=previous;
         this.categoryUrl=category;
@@ -278,7 +280,6 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             await Screens.SaveToShelf(loaded,previous,cts.Token);
             UI.SuccessHaptic();
             UI.Say(already?$"《{loaded.Title}》已在书架中":$"已将《{loaded.Title}》加入书架");
-            this.Notice(already?"已在书架中":"已加入书架",$"《{loaded.Title}》，共 {loaded.Chapters.Length} 章。");
         } catch(OperationCanceledException) {
             UI.Say("操作已取消或超时");
         } catch(Exception ex) {
