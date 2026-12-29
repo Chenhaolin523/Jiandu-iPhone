@@ -445,7 +445,7 @@ static class Screens
             summary+="\n仅检测入口响应和规则完整性。点按「清理无效源」将删除无效书源，并保留可访问、待复查和已停用的书源。";
             summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
         } else if(review.Length>0) {
-            summary+="\n未发现可自动判定的无效书源；有书源因超时、风控或格式限制归入「待复查」，可点按「清理待复查书源」统一删除，或进入明细逐条核查。";
+            summary+="\n没有确认无效的书源。超时、限流或格式受限的书源列入待复查，请在检查明细中复查或选择删除。";
             summary+="\n\n"+string.Join("\n",review.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
         } else {
             summary+="\n所有已启用书源均检测正常，无需清理。";
@@ -459,26 +459,15 @@ static class Screens
                     UI.Say($"已清理 {count} 个无效书源");
                 },true);
         }
-        void ConfirmDeleteReview() {
-            p.Ask($"清理全部 {review.Length} 个待复查书源？",
-                "这些书源可能因临时超时、限流、登录或格式限制未能通过检测。删除后无法加载对应书籍未缓存的章节。建议先查看检查明细或导出备份。","清理待复查书源",()=>{
-                    int count=Db.RemoveCheckedSources(review);
-                    UI.SuccessHaptic();
-                    p.Refresh();
-                    UI.Say($"已清理 {count} 个待复查书源");
-                },true);
-        }
         UI.SuccessHaptic();
         var alert=UIAlertController.Create("书源可用性检查结果",summary,UIAlertControllerStyle.Alert);
-        var details=results.Where(x=>x.Status!=SourceStatus.Reachable).Concat(results.Where(x=>x.Status==SourceStatus.Reachable)).ToArray();
+        var details=results.OrderBy(x=>x.Status==SourceStatus.Reachable).ToArray();
         alert.AddAction(UIAlertAction.Create("查看检查明细",UIAlertActionStyle.Default,_=>
             p.Push(new SourceCheckDetailPage(details,p.Refresh))));
-        if(invalid.Length>0)
-            alert.AddAction(UIAlertAction.Create($"清理无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
-                _=>p.BeginInvokeOnMainThread(ConfirmDeleteInvalid)));
-        else if(review.Length>0)
-            alert.AddAction(UIAlertAction.Create($"清理待复查书源（{review.Length} 个）",UIAlertActionStyle.Destructive,
-                _=>p.BeginInvokeOnMainThread(ConfirmDeleteReview)));
+        var cleanup=UIAlertAction.Create($"清理无效源（{invalid.Length} 个）",UIAlertActionStyle.Destructive,
+            _=>p.BeginInvokeOnMainThread(ConfirmDeleteInvalid));
+        cleanup.Enabled=invalid.Length>0;
+        alert.AddAction(cleanup);
         alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Cancel,null));
         p.PresentViewController(alert,UI.Animate,null);
     }

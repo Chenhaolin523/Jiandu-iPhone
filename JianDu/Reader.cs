@@ -25,6 +25,7 @@ partial class Reader : UITableViewController
     bool Paged=>Screens.Option("mode",2)==1 && !UI.Large && !UIAccessibility.IsSwitchControlRunning;
     void Arrange()
     {
+        playButton.SetCompact(UI.Large || TableView.Bounds.Width<390);
         if(ToolbarItems is {Length:>0}) return;
         UIBarButtonItem Gap()=>new(UIBarButtonSystemItem.FlexibleSpace);
         ToolbarItems=[previous,Gap(),play,Gap(),distance,Gap(),next,Gap(),more];
@@ -73,7 +74,7 @@ partial class Reader : UITableViewController
         more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
             AccessibilityLabel="更多",
             Width=44,
-            AccessibilityHint="展开章节导航、书签、阅读和听书设置",
+            AccessibilityHint="展开搜索、章节导航、书签、阅读和听书设置",
             AccessibilityIdentifier="reader.more"
         };
         previous.AccessibilityIdentifier="reader.previous";
@@ -102,6 +103,7 @@ partial class Reader : UITableViewController
             nav.PopToViewController(this,UI.Animate);
         });
     }
+    UIToolbarAppearance? savedToolbarStyle,savedToolbarEdge;
     BookTheme.Palette CurrentPalette => BookTheme.ForOption(Screens.Option("paper",4));
     public override void ViewWillAppear(bool animated)
     {
@@ -127,6 +129,8 @@ partial class Reader : UITableViewController
             NavigationItem.ScrollEdgeAppearance=null;
         }
         if(NavigationController?.Toolbar is {} bar) {
+            savedToolbarStyle=bar.StandardAppearance;
+            savedToolbarEdge=bar.ScrollEdgeAppearance;
             var appearance=new UIToolbarAppearance();
             appearance.ConfigureWithDefaultBackground();
             if(warmPaper) appearance.BackgroundColor=palette.Background.ColorWithAlpha(0.94f);
@@ -195,6 +199,11 @@ partial class Reader : UITableViewController
     public override void ViewWillDisappear(bool animated)
     {
         active=false;
+        if(NavigationController?.Toolbar is {} bar && savedToolbarStyle!=null) {
+            bar.StandardAppearance=savedToolbarStyle;
+            bar.ScrollEdgeAppearance=savedToolbarEdge;
+            savedToolbarStyle=savedToolbarEdge=null;
+        }
         if(commitReadingPosition && !speaking) {
             Save(row,true);
             if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row);
@@ -221,17 +230,17 @@ partial class Reader : UITableViewController
         chapterAnnounce?.Invalidate();chapterAnnounce?.Dispose();chapterAnnounce=null;
     }
     // Announce chapter switches on a fresh run-loop turn after UIKit finishes ScrollToRow / bar button updates
-    // so VoiceOver never drops the announcement while keeping focus pinned on Previous/Next Chapter.
+    // without moving VoiceOver focus away from the chapter buttons.
     void AnnounceChapterSwitch(int targetChapter)
     {
         CancelChapterAnnounce();
-        chapterAnnounce=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(120),_=>{
+        chapterAnnounce=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(45),_=>{
             chapterAnnounce=null;
             if(!active || IsPlayingThisBook || chapter!=targetChapter) return;
             string title=book.Chapters[chapter].Title;
             if(chapter==0) title+="，已是第一章";
             else if(chapter+1==book.Chapters.Length) title+="，已是最后一章";
-            UI.Say(title);
+            UI.Say(title,queue:true);
         });
     }
     // Debounce VoiceOver paragraph focus so brushing cells on the way to the Play toolbar never skips opening lines.
@@ -468,7 +477,7 @@ partial class Reader : UITableViewController
         CancelChapterAnnounce();
         bool wasPlaying=IsPlayingThisBook;
         if(wasPlaying) Pause();
-        if(loading is {} prev) { loading=null; requestedChapter=null; prev.Cancel(); }
+        if(loading is {} prev) { loading=null; requestedChapter=null; NavigationItem.Prompt=null; prev.Cancel(); }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         try {
@@ -477,10 +486,10 @@ partial class Reader : UITableViewController
             int clampedRow=Math.Clamp(targetRow,0,Math.Max(0,book.Chapters[targetChapter].Paragraphs.Length-1));
             SelectPosition(targetChapter,clampedRow,true);
             offset=Math.Clamp(targetOffset,0,Math.Max(0,Lines[row].Length-1));
-            AudioPlayer.Shared.SelectLocation(book,chapter,row);
+            AudioPlayer.Shared.SelectLocation(book,chapter,row,offset);
             Db.RecordHistory(book,chapter,row);
             SyncChapterButtons();
-            Reveal(true);
+            Reveal(true,focusParagraph:true);
             UI.Haptic();
         } catch(OperationCanceledException) {}
         catch(Exception ex) {
@@ -521,6 +530,7 @@ partial class Reader : UITableViewController
     {
         if(!active) return;
         CancelPendingFocus();
+        CancelChapterAnnounce();
         if(c<0 || c>=book.Chapters.Length) {
             UI.Say(c<0?"已是第一章":"已是最后一章");
             return;

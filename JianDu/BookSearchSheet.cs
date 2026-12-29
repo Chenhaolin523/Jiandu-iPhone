@@ -14,6 +14,8 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     bool searching,hasSearched,autoFocused;
     CancellationTokenSource? activeTask;
     nfloat lastWidth;
+    UITapGestureRecognizer? outsideTap;
+    string? failure;
 
     public static UINavigationController Create(Book book,Action<int,int,int> onSelect)
     {
@@ -48,15 +50,21 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             SearchBarStyle=UISearchBarStyle.Minimal,
             Delegate=this
         };
-        searchBar.AccessibilityLabel="全文搜索框";
+        searchBar.AccessibilityLabel="搜索全文";
         searchBar.AccessibilityIdentifier="booksearch.bar";
         searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
         searchBar.SizeToFit();
     }
 
+    void CancelSearch()
+    {
+        var request=activeTask;
+        activeTask=null;
+        request?.Cancel();
+    }
     void Dismiss()
     {
-        activeTask?.Cancel();
+        CancelSearch();
         searchBar.ResignFirstResponder();
         DismissViewController(UI.Animate,null);
     }
@@ -88,16 +96,29 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     public override void ViewDidAppear(bool animated)
     {
         base.ViewDidAppear(animated);
+        if(outsideTap==null && NavigationController?.PresentationController?.ContainerView is {} container) {
+            outsideTap=new UITapGestureRecognizer(Dismiss) {
+                CancelsTouchesInView=false,
+                ShouldReceiveTouch=(_,touch)=>NavigationController?.View is {} panel &&
+                    !panel.Bounds.Contains(touch.LocationInView(panel))
+            };
+            container.AddGestureRecognizer(outsideTap);
+        }
         if(!autoFocused) {
             autoFocused=true;
             searchBar.BecomeFirstResponder();
         }
     }
 
-    public override void ViewWillDisappear(bool animated)
+    public override void ViewDidDisappear(bool animated)
     {
-        activeTask?.Cancel();
-        base.ViewWillDisappear(animated);
+        CancelSearch();
+        if(outsideTap!=null) {
+            outsideTap.View?.RemoveGestureRecognizer(outsideTap);
+            outsideTap.Dispose();
+            outsideTap=null;
+        }
+        base.ViewDidDisappear(animated);
     }
 
     [Export("searchBarSearchButtonClicked:")]
@@ -111,11 +132,12 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
 
     async void RunSearch(string term)
     {
-        activeTask?.Cancel();
+        CancelSearch();
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         activeTask=cts;
         var ct=cts.Token;
 
+        failure=null;
         query=term;
         hasSearched=true;
         searching=true;
@@ -129,9 +151,10 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
                 using var db=new Library(dbPath);
                 return ReadingNavigation.SearchBook(book,term,
                     c=>db.ReadChapter(book.Id,c,book.Chapters[c].Url),
-                    maxResults:200,ct:ct);
+                    ct:ct);
             },ct);
-            if(ct.IsCancellationRequested || activeTask!=cts) return;
+            ct.ThrowIfCancellationRequested();
+            if(activeTask!=cts) return;
             matches=report.Matches;
             searchedChapters=report.SearchedChapters;
             totalChapters=report.TotalChapters;
@@ -139,18 +162,16 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             TableView.ReloadData();
             UI.SuccessHaptic();
             string note=searchedChapters<totalChapters?$"（已搜索 {searchedChapters}/{totalChapters} 个已缓存章节）":"";
-            UI.Say($"搜索完成，共找到 {matches.Length} 处结果{note}");
-            if(UIAccessibility.IsVoiceOverRunning && matches.Length>0)
-                UI.Focus(TableView,0,0);
-        } catch(OperationCanceledException) {}
-        catch(Exception ex) {
-            if(activeTask==cts) this.Notice("搜索失败",ex.Message);
+            if(matches.Length>0) UI.Focus(TableView,0,0);
+            else UI.Say($"未找到匹配内容{note}");
+        } catch(Exception ex) {
+            if(activeTask!=cts || ViewIfLoaded?.Window==null) return;
+            failure=ex is OperationCanceledException ? "搜索超时，请缩短关键词后重试" : "搜索失败，"+ex.Message;
+            searching=false;
+            TableView.ReloadData();
+            UI.Say(failure);
         } finally {
-            if(activeTask==cts) {
-                activeTask=null;
-                searching=false;
-                TableView.ReloadData();
-            }
+            if(activeTask==cts) activeTask=null;
         }
     }
 
@@ -169,7 +190,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             if(idx>=0) {
                 attr.AddAttributes(new UIStringAttributes {
                     Font=boldFont,
-                    ForegroundColor=UIColor.SystemBlue
+                    ForegroundColor=UIColor.Label
                 },new NSRange(idx,tok.Length));
             }
         }
@@ -181,7 +202,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         searching || !hasSearched || matches.Length==0 ? 1 : matches.Length;
     string? HeaderText {
         get {
-            if(!hasSearched) return null;
+            if(!hasSearched || failure!=null) return null;
             if(searching) return $"正在搜索「{query}」";
             string scope=searchedChapters<totalChapters?$"（已缓存 {searchedChapters}/{totalChapters} 章）":"";
             return $"共找到 {matches.Length} 处匹配{scope}";
@@ -203,13 +224,17 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
         var cell=table.DequeueReusableCell("bookmatch") ?? new UITableViewCell(UITableViewCellStyle.Default,"bookmatch");
-        if(!hasSearched) {
-            cell.ContentConfiguration=UI.Text("输入文字后点击右下角「搜索」","支持完整词组、空格多词及模糊匹配");
+        cell.Accessory=UITableViewCellAccessory.None;
+        cell.AccessibilityHint=null;
+        if(!hasSearched || failure!=null) {
+            string prompt=failure??"输入文字后点击右下角「搜索」";
+            string scope=book.Source==""?"支持完整词组、空格多词及模糊匹配":"搜索已下载的章节，支持多词及模糊匹配";
+            cell.ContentConfiguration=UI.Text(prompt,scope);
             cell.AccessoryView=null;
             cell.SelectionStyle=UITableViewCellSelectionStyle.None;
             cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel="输入文字后点击右下角搜索";
-            cell.AccessibilityValue="支持完整词组、空格多词及模糊匹配";
+            cell.AccessibilityLabel=prompt;
+            cell.AccessibilityValue=scope;
             cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
             return cell;
         }
@@ -257,7 +282,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         table.DeselectRow(path,true);
         if(searching || !hasSearched || path.Row>=matches.Length) return;
         var hit=matches[path.Row];
-        activeTask?.Cancel();
+        CancelSearch();
         searchBar.ResignFirstResponder();
         DismissViewController(UI.Animate,()=>onSelect(hit.Chapter,hit.Row,hit.Offset));
     }

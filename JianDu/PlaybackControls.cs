@@ -7,6 +7,15 @@ using static State;
 sealed class AdjustableButton : UIButton
 {
     readonly bool isPrimary;
+    bool compact;
+    string pillTitle="";
+    string? pillSymbol;
+    public void SetCompact(bool value)
+    {
+        if(compact==value) return;
+        compact=value;
+        SetPillContent(pillTitle,pillSymbol);
+    }
     public Action<bool>? Adjust;
     public Func<bool>? MagicTap;
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
@@ -27,17 +36,26 @@ sealed class AdjustableButton : UIButton
         AddInteraction(new UILargeContentViewerInteraction(null));
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
-        WidthAnchor.ConstraintGreaterThanOrEqualTo(primary?68:58).Active=true;
+        WidthAnchor.ConstraintGreaterThanOrEqualTo(primary?44:58).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
     }
     public void SetPillContent(string title,string? symbol=null)
     {
         var cfg=Configuration ?? (isPrimary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration);
-        cfg.Title=title;
-        cfg.Image=(!UI.Large && !string.IsNullOrEmpty(symbol))
+        pillTitle=title;
+        pillSymbol=symbol;
+        bool iconOnly=isPrimary && compact && symbol!=null;
+        cfg.ContentInsets=new NSDirectionalEdgeInsets(6,iconOnly?8:10,6,iconOnly?8:10);
+        cfg.Title=iconOnly?null:title;
+        cfg.Image=(!string.IsNullOrEmpty(symbol))
             ? UIImage.GetSystemImage(symbol,UIImageSymbolConfiguration.Create(UIImageSymbolScale.Small))
             : null;
         Configuration=cfg;
+        if(TitleLabel is {} label) {
+            label.Lines=1;
+            label.AdjustsFontSizeToFitWidth=true;
+            label.MinimumScaleFactor=0.65f;
+        }
         AccessibilityLabel=title;
         LargeContentTitle=title;
     }

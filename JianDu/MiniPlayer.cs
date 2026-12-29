@@ -75,6 +75,8 @@ sealed class MiniPlayerBar : UIView
             titleLabel.Font=weighted;
 
         coverView.Layer.CornerRadius=5;
+        var coverWidth=coverView.WidthAnchor.ConstraintEqualTo(30);
+        coverWidth.Priority=999;
         var textStack=new UIStackView([titleLabel,subtitleLabel]) {
             Axis=UILayoutConstraintAxis.Vertical,
             Spacing=2,
@@ -140,7 +142,7 @@ sealed class MiniPlayerBar : UIView
             backdrop.TopAnchor.ConstraintEqualTo(card.TopAnchor),
             backdrop.BottomAnchor.ConstraintEqualTo(card.BottomAnchor),
 
-            coverView.WidthAnchor.ConstraintEqualTo(30),
+            coverWidth,
             coverView.HeightAnchor.ConstraintEqualTo(42),
 
             titleRow.LeadingAnchor.ConstraintEqualTo(titleButton.LeadingAnchor),
@@ -166,6 +168,10 @@ sealed class MiniPlayerBar : UIView
     public override void LayoutSubviews()
     {
         base.LayoutSubviews();
+        bool compact=UI.Large || Bounds.Width<375;
+        playButton.SetCompact(compact);
+        coverView.Hidden=compact || !AudioPlayer.Shared.HasBook;
+        subtitleLabel.Hidden=UI.Large || !AudioPlayer.Shared.HasBook;
         backdrop.Layer.BorderColor=UIColor.Separator.CGColor;
         if(card.Bounds.Width>0 && card.Bounds.Height>0) {
             using var path=UIBezierPath.FromRoundedRect(card.Bounds,16f);
@@ -189,14 +195,14 @@ sealed class MiniPlayerBar : UIView
     public void Refresh()
     {
         var player=AudioPlayer.Shared;
-        coverView.Hidden=UI.Large || !player.HasBook;
+        coverView.Hidden=UI.Large || (Bounds.Width>0 && Bounds.Width<375) || !player.HasBook;
         if(player.CurrentBook is {} book) {
-            if(!coverView.Hidden) coverView.Image=BookArt.Cover(book.Id,book.Title,book.Cover,30f,42f);
+            coverView.Image=BookArt.Cover(book.Id,book.Title,book.Cover,30f,42f);
             string chapterTitle=book.Chapters[player.Chapter].Title;
             titleLabel.Text=book.Title;
             titleLabel.TextColor=UIColor.Label;
             subtitleLabel.Text=chapterTitle;
-            subtitleLabel.Hidden=false;
+            subtitleLabel.Hidden=UI.Large;
             titleButton.Enabled=true;
             titleButton.AccessibilityLabel=$"现在朗读，{book.Title}";
             titleButton.AccessibilityValue=chapterTitle;

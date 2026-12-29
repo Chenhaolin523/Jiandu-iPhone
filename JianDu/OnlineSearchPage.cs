@@ -52,7 +52,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                 SearchBarStyle=UISearchBarStyle.Minimal,
                 Delegate=this
             };
-            searchBar.AccessibilityLabel="搜索书源";
+            searchBar.AccessibilityLabel="按书名或作者搜索图书";
             searchBar.AccessibilityIdentifier="discover.searchbar";
             searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
             UI.ConfigureSearch(NavigationItem,searchBar,()=>CancelButtonClicked(searchBar));

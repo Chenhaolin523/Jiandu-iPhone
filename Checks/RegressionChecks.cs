@@ -423,6 +423,28 @@ static class RegressionChecks
         var multiTokenHit=ReadingNavigation.SearchBook(searchBook,"雨夜 戏袍",c=>c==1?["陈伶在戏台前停下脚步，转身望向灰界。"]:null);
         check(multiTokenHit.Matches.Length==1 && multiTokenHit.Matches[0].Chapter==0,
             "全文搜索支持空格多关键词匹配");
+        check(PausedAudio.ForegroundTimeout(false,false,1000,31_000)==null &&
+            PausedAudio.ForegroundTimeout(false,false,1000,7_201_000)==null &&
+            PausedAudio.ForegroundTimeout(true,true,1000,7_201_000)==null,
+            "锁屏、后台和通话中不安排闲置停播，暂停两小时也保留恢复机会");
+        check(PausedAudio.ForegroundTimeout(true,false,1000,601_000)==TimeSpan.FromMinutes(20) &&
+            PausedAudio.ForegroundTimeout(true,false,1000,1_801_000)==TimeSpan.Zero,
+            "前台按暂停累计时长计算剩余时间，满三十分钟释放");
+        var longSearch=new Book("long-search","多章节","作者",[
+            new("首章",Enumerable.Repeat("灯火。海边的灯火。",320).ToArray()),new("末章",[])
+        ]);
+        var allHits=ReadingNavigation.SearchBook(longSearch,"灯火",_=>["最后的灯火。"]);
+        check(allHits.Matches.Length==641 && allHits.Matches[1].Offset==6 && allHits.Matches[^1].Chapter==1 &&
+            allHits.SearchedChapters==2,"不截断前 200 条，逐句返回同段命中并检索末章缓存");
+        check(ReadingNavigation.SearchBook(longSearch,"火海").Matches.Length==0 &&
+            ReadingNavigation.SearchBook(longSearch,"灯火 海边").Matches.Length==320,"多词及模糊检索不会跨句拼出结果");
+        using(var cancelled=new CancellationTokenSource()) {
+            cancelled.Cancel();
+            bool stopped=false;
+            try { ReadingNavigation.SearchBook(longSearch,"灯火",ct:cancelled.Token); }
+            catch(OperationCanceledException) { stopped=true; }
+            check(stopped,"关闭全文搜索可以取消扫描");
+        }
         var okSource=Source.Parse("""
             {"bookSourceName":"正常源","bookSourceUrl":"https://ok.invalid","searchUrl":"/s?q={{key}}",
              "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},

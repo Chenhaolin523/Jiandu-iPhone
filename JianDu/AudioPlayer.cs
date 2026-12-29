@@ -36,9 +36,8 @@ sealed class AudioPlayer
     double measuredRate;
     bool speaking,paused,ownsSession,resumeAfterCall,interrupted,needsRestart;
     const int Lookahead=4;
-    // Keep paused audio session available for lock-screen and headphone resume (synth is already disposed -> 0% background CPU).
+    // Keep media commands available while locked. Background suspension is managed by iOS.
     // Release automatically when another app takes audio focus or after 30 minutes idle in foreground.
-    const double IdlePauseMinutes=30;
 
     public Book? CurrentBook {get;private set;}
     public int Chapter {get;private set;}
@@ -92,34 +91,40 @@ sealed class AudioPlayer
         }));
         audioObservers.Add(AVAudioSession.Notifications.ObserveSilenceSecondaryAudioHint((_,e)=>{
             if(e.Hint==AVAudioSessionSilenceSecondaryAudioHintType.Begin)
-                Dispatch(()=>{ if(speaking && paused) Stop(); });
+                Dispatch(()=>{ if(speaking && paused && !interrupted) Stop(); });
         }));
-        audioObservers.Add(UIApplication.Notifications.ObserveWillEnterForeground((_,_)=>{
-            Dispatch(OnEnterForeground);
+        audioObservers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=>{
+            SuspendIdleTimer();
+        }));
+        audioObservers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
+            OnEnterForeground();
         }));
     }
     void OnEnterForeground()
     {
+        SuspendIdleTimer();
         if(!speaking || !paused) return;
-        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if((pausedAtMs>0 && now-pausedAtMs>=(long)(IdlePauseMinutes*60000)) ||
-           AVAudioSession.SharedInstance().OtherAudioPlaying) {
+        bool active=UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active;
+        if(PausedAudio.ForegroundTimeout(active,interrupted,pausedAtMs,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) is not {} remaining) return;
+        if(remaining==TimeSpan.Zero || AVAudioSession.SharedInstance().OtherAudioPlaying) {
             Stop();
+            return;
         }
+        idleRelease=NSTimer.CreateScheduledTimer(remaining,_=>OnEnterForeground());
+    }
+    void SuspendIdleTimer()
+    {
+        idleRelease?.Invalidate();idleRelease?.Dispose();idleRelease=null;
     }
     void CancelIdleRelease()
     {
-        idleRelease?.Invalidate();idleRelease?.Dispose();idleRelease=null;
+        SuspendIdleTimer();
         pausedAtMs=0;
     }
     void ScheduleIdleRelease()
     {
-        CancelIdleRelease();
         pausedAtMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        idleRelease=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(IdlePauseMinutes),_=>{
-            idleRelease=null;
-            if(speaking && paused) Stop();
-        });
+        OnEnterForeground();
     }
 
     static void Dispatch(Action action)=>NSRunLoop.Main.BeginInvokeOnMainThread(action);
@@ -182,7 +187,7 @@ sealed class AudioPlayer
                 // Another app took ownership of the system audio channel; release ours immediately.
                 Stop();
             }
-            if(paused) NotifyState();
+            if(paused) { OnEnterForeground(); NotifyState(); }
         }
     }
     bool Activate()
@@ -272,7 +277,7 @@ sealed class AudioPlayer
         NotifyState();
     }
     // An explicit chapter or bookmark selection takes precedence over the last audio cursor.
-    public void SelectLocation(Book book,int chapter,int row)
+    public void SelectLocation(Book book,int chapter,int row,int offset=0)
     {
         if(!IsBook(book.Id)) return;
         bool play=IsPlaying;
@@ -281,8 +286,8 @@ sealed class AudioPlayer
         CurrentBook=book;
         Chapter=chapter;
         Row=Math.Clamp(row,0,Lines.Length-1);
-        Offset=0;
-        if(play) Speak(Row,first:true,announceChapter:Row==0);
+        Offset=Math.Clamp(offset,0,Math.Max(0,Lines[Row].Length-1));
+        if(play) Speak(Row,first:true,announceChapter:Row==0 && Offset==0,startAt:Offset);
         else { UpdateNowPlaying(); NotifyState(); }
     }
     public bool PerformMagicTap()

@@ -30,12 +30,16 @@ static class UI
 #if READBOX_PREVIEW
     internal static Action<string>? ObserveAnnouncement;
 #endif
-    public static void Say(string text)
+    public static void Say(string text,bool queue=false)
     {
 #if READBOX_PREVIEW
         ObserveAnnouncement?.Invoke(text);
 #endif
-        UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
+        if(queue && text.Length>0) {
+            using var announcement=new NSMutableAttributedString(text);
+            announcement.AddAttribute(UIView.SpeechAttributeQueueAnnouncement,NSNumber.FromBoolean(true),new NSRange(0,text.Length));
+            UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,announcement);
+        } else UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
     }
     public static void Haptic()
     {

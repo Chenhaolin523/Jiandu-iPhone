@@ -5,6 +5,15 @@ public enum Jump { Seconds15, Seconds30, Seconds60, Sentence, Paragraph, Chapter
 public readonly record struct Cursor(int Chapter,int Row,int Offset=0);
 public record BookMatch(int Chapter,int Row,int Offset,string ChapterTitle,string Sentence,int Score);
 public record BookSearchReport(BookMatch[] Matches,int SearchedChapters,int TotalChapters);
+public static class PausedAudio
+{
+    public static TimeSpan? ForegroundTimeout(bool active,bool interrupted,long pausedAtMs,long nowMs)
+    {
+        if(!active || interrupted || pausedAtMs<=0) return null;
+        long elapsed=Math.Max(0,nowMs-pausedAtMs);
+        return TimeSpan.FromMilliseconds(Math.Max(0,30*60_000L-elapsed));
+    }
+}
 public static class ReadingNavigation
 {
     public static int Seconds(this Jump unit)=>unit switch {
@@ -45,7 +54,7 @@ public static class ReadingNavigation
         }
         return text[start..end].Trim();
     }
-    static bool TryFuzzyMatch(string text,string needle,out int startIndex,out int score)
+    static bool TryFuzzyMatch(ReadOnlySpan<char> text,string needle,out int startIndex,out int score)
     {
         startIndex=-1;score=0;
         if(needle.Length<2 || text.Length<needle.Length) return false;
@@ -72,43 +81,65 @@ public static class ReadingNavigation
         score=Math.Max(30,70-gaps*2);
         return true;
     }
-    public static BookSearchReport SearchBook(Book book,string query,Func<int,string[]?>? readChapter=null,int maxResults=200,CancellationToken ct=default)
+    // One destination per matching sentence. Keep the scan in reading order within each rank.
+    public static BookSearchReport SearchBook(Book book,string query,Func<int,string[]?>? readChapter=null,CancellationToken ct=default)
     {
         string trimmed=(query??"").Trim();
         if(trimmed.Length==0) return new([],0,book.Chapters.Length);
         var tokens=trimmed.Split([' ','\t','\u3000'],StringSplitOptions.RemoveEmptyEntries);
         string compact=string.Concat(tokens);
-        var hits=new List<BookMatch>();
-        int searched=0;
+        var ranked=new List<BookMatch>?[101];
+        int searched=0,count=0;
         for(int c=0;c<book.Chapters.Length;c++) {
             ct.ThrowIfCancellationRequested();
-            var lines=book.Chapters[c].Paragraphs;
+            var chapter=book.Chapters[c];
+            var lines=chapter.Paragraphs;
             if(lines.Length==0 && readChapter!=null) lines=readChapter(c)??[];
             if(lines.Length==0) continue;
             searched++;
-            string title=book.Chapters[c].Title;
             for(int r=0;r<lines.Length;r++) {
+                ct.ThrowIfCancellationRequested();
                 string line=lines[r];
-                int at=line.IndexOf(trimmed,StringComparison.OrdinalIgnoreCase);
-                int score=0;
-                if(at>=0) {
-                    score=100;
-                } else if(tokens.Length>1 && tokens.All(t=>line.Contains(t,StringComparison.OrdinalIgnoreCase))) {
-                    at=line.IndexOf(tokens[0],StringComparison.OrdinalIgnoreCase);
-                    score=85;
-                } else if(TryFuzzyMatch(line,compact,out int fuzzyAt,out int fuzzyScore)) {
-                    at=fuzzyAt;
-                    score=fuzzyScore;
-                } else continue;
-                string sentence=SentenceAt(line,at);
-                if(sentence.Length==0) sentence=line;
-                hits.Add(new(c,r,at,title,sentence,score));
-                if(hits.Count>=maxResults*3) break;
+                if(tokens.Length==1 && line.Length<compact.Length) continue;
+                int start=0;
+                foreach(int end in Sentences(line)) {
+                    if(end==0) continue;
+                    MatchSentence(start,end);
+                    start=end;
+                }
+                MatchSentence(start,line.Length);
+                void MatchSentence(int begin,int end)
+                {
+                    var sentence=line.AsSpan(begin,end-begin);
+                    if(sentence.Length<compact.Length && tokens.Length==1) return;
+                    int at=sentence.IndexOf(trimmed.AsSpan(),StringComparison.OrdinalIgnoreCase);
+                    int score=100;
+                    if(at<0 && tokens.Length>1) {
+                        int first=sentence.Length;
+                        foreach(string token in tokens) {
+                            int pos=sentence.IndexOf(token.AsSpan(),StringComparison.OrdinalIgnoreCase);
+                            if(pos<0) { first=-1; break; }
+                            first=Math.Min(first,pos);
+                        }
+                        at=first;
+                        score=85;
+                    }
+                    if(at<0 && !TryFuzzyMatch(sentence,compact,out at,out score)) return;
+                    (ranked[score]??=[]).Add(new(c,r,begin+at,chapter.Title,
+                        (begin==0 && end==line.Length ? line : sentence.ToString()).Trim(),score));
+                    count++;
+                }
             }
-            if(hits.Count>=maxResults*3) break;
         }
-        var ordered=hits.OrderByDescending(h=>h.Score).ThenBy(h=>h.Chapter).ThenBy(h=>h.Row).Take(maxResults).ToArray();
-        return new(ordered,searched,book.Chapters.Length);
+        ct.ThrowIfCancellationRequested();
+        var hits=new BookMatch[count];
+        int dest=0;
+        for(int i=ranked.Length-1;i>=0;i--) {
+            if(ranked[i] is not {} bucket) continue;
+            bucket.CopyTo(hits,dest);
+            dest+=bucket.Count;
+        }
+        return new(hits,searched,book.Chapters.Length);
     }
     public static async Task<Cursor?> Move(Cursor from,Jump unit,bool forward,int count,
         Func<int,Task<string[]>> load,IEnumerable<Mark> marks,double unitsPerSecond,CancellationToken ct)

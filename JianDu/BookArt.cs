@@ -1,4 +1,5 @@
 using CoreGraphics;
+using ImageIO;
 using Foundation;
 using UIKit;
 
@@ -56,7 +57,7 @@ static class BookArt
     // Render an Apple Books-style rounded miniature book cover (real cover or tasteful cloth-bound placeholder).
     public static UIImage Cover(string key,string title,byte[]? rawCover,float width=44f,float height=60f)
     {
-        string cacheKey=$"{key}:{width}x{height}:{(rawCover?.Length??0)}";
+        string cacheKey=$"{key}:{title}:{width}x{height}:{(rawCover?.Length??0)}";
         if(cache.TryGetValue(cacheKey,out var hit)) return hit;
         if(cache.Count>=MaxCache) cache.Clear();
 
@@ -70,7 +71,15 @@ static class BookArt
             UIImage? photo=null;
             if(rawCover is {Length:>0}) {
                 using var data=NSData.FromArray(rawCover);
-                photo=UIImage.LoadFromData(data);
+                using var source=CGImageSource.FromData(data);
+                if(source is { ImageCount: >0 }) {
+                    using var thumb=source.CreateThumbnail(0,new CGImageThumbnailOptions {
+                        CreateThumbnailFromImageAlways=true,
+                        CreateThumbnailWithTransform=true,
+                        MaxPixelSize=(int)Math.Ceiling(Math.Max(width,height)*3)
+                    });
+                    if(thumb!=null) photo=UIImage.FromImage(thumb);
+                }
             }
             if(photo!=null && photo.Size.Width>0 && photo.Size.Height>0) {
                 double scale=Math.Max(width/photo.Size.Width,height/photo.Size.Height);
@@ -123,6 +132,6 @@ static class BookArt
         if(string.IsNullOrWhiteSpace(title)) return "";
         foreach(char c in title.Trim())
             if(char.IsLetterOrDigit(c)) return c.ToString();
-        return title.Trim()[..1];
+        return System.Globalization.StringInfo.GetNextTextElement(title.Trim());
     }
 }
