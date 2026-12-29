@@ -95,6 +95,20 @@ static class UI
         }));
         owner.PresentViewController(alert,Animate,null);
     }
+    public static void ScrollToStart(UITableView table)
+    {
+        table.LayoutIfNeeded();
+        table.SetContentOffset(new CoreGraphics.CGPoint(0,-table.AdjustedContentInset.Top),false);
+    }
+    public static void DeleteHistoryTerm(UIViewController owner,string scope,string term,Action refresh)
+    {
+        try {
+            bool removed=State.Db.DeleteSearchHistory(scope,term);
+            if(removed) SuccessHaptic();
+            refresh();
+            if(removed) Say("已删除搜索记录");
+        } catch(Exception ex) { owner.Notice("未能删除搜索记录",ex.Message); }
+    }
     public static void Focus(UITableView table,int index,int section=0)
     {
         if(section<0 || section>=table.NumberOfSections() || index<0 || index>=table.NumberOfRowsInSection(section)) return;
@@ -104,6 +118,9 @@ static class UI
         if (UIAccessibility.IsVoiceOverRunning && table.CellAt(path) is { } cell)
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,cell);
     }
+    static readonly UIColor detailColor=UIColor.FromDynamicProvider(traits=>
+        traits.AccessibilityContrast==UIAccessibilityContrast.High ? UIColor.Label :
+        traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark ? UIColor.FromRGB(199,199,204) : UIColor.FromRGB(88,88,94));
     public static UIListContentConfiguration Text(string title,string? detail=null)
     {
         var content = UIListContentConfiguration.SubtitleCellConfiguration;
@@ -118,102 +135,65 @@ static class UI
         content.SecondaryTextProperties.LineBreakMode=UILineBreakMode.WordWrap;
         content.TextToSecondaryTextVerticalPadding=Large?10:5;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
-        content.SecondaryTextProperties.Color=UIColor.SecondaryLabel;
+        content.SecondaryTextProperties.Color=detailColor;
         int inset=Large?10:16;
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,inset,14,inset);
         return content;
     }
-    // Native Heading system rotor for UITableView: guarantees off-screen or recycled section headers
-    // are scrolled into view, laid out, and populated before VoiceOver focuses and announces them.
-    public static UIAccessibilityCustomRotor HeadingRotor(
-        UITableView table,
-        Func<int> sectionCount,
-        Func<int,bool> hasHeading,
-        Func<UIView,UIView?>? resolveElement=null)
+    // UIKit retains the rotor. Keep the controller and its book out of the retained callback.
+    public static void InstallHeadingRotor<T>(T owner,Func<T,int,bool> hasHeading) where T:UITableViewController
     {
-        return new UIAccessibilityCustomRotor(UIAccessibilityCustomSystemRotorType.Heading,predicate=>{
-            int total=sectionCount();
-            if(total<=0) return null!;
-            var titled=new List<int>(total);
-            for(int s=0;s<total;s++) if(hasHeading(s)) titled.Add(s);
-            if(titled.Count==0) return null!;
-
-            bool forward=predicate.SearchDirection==UIAccessibilityCustomRotorDirection.Next;
+        var weak=new WeakReference<T>(owner);
+        var rotor=new UIAccessibilityCustomRotor(UIAccessibilityCustomSystemRotorType.Heading,predicate=>{
+            if(!weak.TryGetTarget(out var page) || page.ViewIfLoaded?.Window==null) return null!;
+            var table=page.TableView;
+            int total=(int)table.NumberOfSections();
+            if(total==0) return null!;
+            int step=predicate.SearchDirection==UIAccessibilityCustomRotorDirection.Next?1:-1;
+            int chosen=step>0?0:total-1;
             var current=predicate.CurrentItem?.TargetElement as UIView;
-            int? targetSection=null;
-
-            if(current!=null) {
-                int currentHeader=-1;
-                int currentCellSection=-1;
-                UIView? cursor=current;
-                while(cursor!=null && cursor!=table) {
-                    if(cursor is SectionHeaderView sh && sh.SectionIndex>=0) { currentHeader=sh.SectionIndex; break; }
-                    if(cursor is SearchHistoryHeaderView hist && hist.SectionIndex>=0) { currentHeader=hist.SectionIndex; break; }
-                    if(cursor is UITableViewHeaderFooterView hf) {
-                        for(int s=0;s<total;s++) {
-                            if(ReferenceEquals(table.GetHeaderView(s),hf)) { currentHeader=s; break; }
-                        }
-                        if(currentHeader>=0) break;
-                        if(hf.Tag>=0 && hf.Tag<total) { currentHeader=(int)hf.Tag; break; }
-                    }
-                    if(cursor is UITableViewCell cell && table.IndexPathForCell(cell) is {} path) {
-                        currentCellSection=path.Section;
+            if(current!=null && current.IsDescendantOfView(table)) {
+                for(UIView? view=current;view!=null && view!=table;view=view.Superview) {
+                    if(view is UITableViewHeaderFooterView header && header.Tag>=0 && header.Tag<total) {
+                        chosen=(int)header.Tag+step;
                         break;
                     }
-                    cursor=cursor.Superview;
-                }
-                if(currentHeader>=0) {
-                    targetSection=forward
-                        ? titled.Cast<int?>().FirstOrDefault(s=>s>currentHeader)
-                        : titled.Cast<int?>().LastOrDefault(s=>s<currentHeader);
-                } else if(currentCellSection>=0) {
-                    targetSection=forward
-                        ? titled.Cast<int?>().FirstOrDefault(s=>s>currentCellSection)
-                        : titled.Cast<int?>().LastOrDefault(s=>s<=currentCellSection);
-                } else if(current.Window!=null && table.Window!=null) {
-                    var cRect=current.ConvertRectToView(current.Bounds,current.Window);
-                    var tRect=table.ConvertRectToView(table.Bounds,table.Window);
-                    if(cRect.GetMidY()<tRect.Y) targetSection=forward?titled[0]:null;
-                    else if(cRect.GetMidY()>tRect.Y+tRect.Height) targetSection=forward?null:titled[^1];
-                    else targetSection=forward?titled[0]:titled[^1];
-                } else {
-                    targetSection=forward?titled[0]:titled[^1];
-                }
-            } else {
-                targetSection=forward?titled[0]:titled[^1];
-            }
-
-            if(targetSection is not int chosen) return null!;
-
-            nfloat top=table.AdjustedContentInset.Top;
-            nfloat bottom=table.AdjustedContentInset.Bottom;
-            var header=table.GetHeaderView(chosen);
-            bool visible=header!=null &&
-                header.Frame.Height>0 &&
-                header.Frame.Y>=table.ContentOffset.Y+top &&
-                header.Frame.GetMaxY()<=table.ContentOffset.Y+table.Bounds.Height-bottom;
-
-            if(!visible) {
-                if(table.NumberOfRowsInSection(chosen)>0) {
-                    table.ScrollToRow(NSIndexPath.FromRowSection(0,chosen),UITableViewScrollPosition.Middle,false);
-                    table.LayoutIfNeeded();
-                }
-                header=table.GetHeaderView(chosen);
-                if(header==null || header.Frame.Y<table.ContentOffset.Y+top) {
-                    var rect=table.RectForHeaderInSection(chosen);
-                    if(rect.Height>0) {
-                        nfloat maxOffset=(nfloat)Math.Max(-top,table.ContentSize.Height-table.Bounds.Height+bottom);
-                        nfloat targetY=(nfloat)Math.Clamp(rect.Y-top,-top,maxOffset);
-                        table.SetContentOffset(new CoreGraphics.CGPoint(0,targetY),false);
-                        table.LayoutIfNeeded();
-                        header=table.GetHeaderView(chosen);
+                    if(view is UITableViewCell cell && table.IndexPathForCell(cell) is {} path) {
+                        chosen=path.Section+(step>0?1:0);
+                        break;
                     }
                 }
+            } else if(current?.Window!=null && current.Window==table.Window) {
+                var frame=current.ConvertRectToView(current.Bounds,table);
+                var midpoint=frame.Y+frame.Height/2;
+                if((step<0 && midpoint<table.Bounds.Y+table.AdjustedContentInset.Top) ||
+                   (step>0 && midpoint>table.Bounds.Y+table.Bounds.Height-table.AdjustedContentInset.Bottom))
+                    return null!;
             }
-            if(header==null) return null!;
-            UIView element=resolveElement?.Invoke(header) ?? header;
-            return new UIAccessibilityCustomRotorItemResult {TargetElement=element};
+            while(chosen>=0 && chosen<total && !hasHeading(page,chosen)) chosen+=step;
+            if(chosen<0 || chosen>=total) return null!;
+
+            // Resolve estimated section heights before returning the actual, visible UIKit element.
+            var inset=table.AdjustedContentInset;
+            for(int i=0;i<3;i++) {
+                var h=table.GetHeaderView(chosen);
+                var rect=table.RectForHeaderInSection(chosen);
+                var y=rect.Y-table.ContentOffset.Y;
+                bool visible=y>=inset.Top-1 && y+rect.Height<=table.Bounds.Height-inset.Bottom+1;
+                if(h!=null && h.Tag==chosen && h.Window!=null && (visible || i==2)) {
+                    UIView element=h is SearchHistoryHeaderView history ? history.TitleElement : h;
+                    if(!element.IsAccessibilityElement || string.IsNullOrWhiteSpace(element.AccessibilityLabel)) return null!;
+                    return new UIAccessibilityCustomRotorItemResult(element,null);
+                }
+                if(i==2) break;
+                var limit=Math.Max(-inset.Top,table.ContentSize.Height-table.Bounds.Height+inset.Bottom);
+                var offset=Math.Clamp(rect.Y-inset.Top,-inset.Top,limit);
+                table.SetContentOffset(new CoreGraphics.CGPoint(table.ContentOffset.X,offset),false);
+                table.LayoutIfNeeded();
+            }
+            return null!;
         });
+        owner.TableView.SetAccessibilityCustomRotors([rotor]);
     }
 }
 
@@ -278,7 +258,7 @@ sealed class SearchHistoryHeaderView : UITableViewHeaderFooterView
 {
     readonly UILabel titleLabel=new() {
         Text="搜索历史",
-        Lines=1,
+        Lines=0,
         AdjustsFontForContentSizeCategory=true,
         TextColor=UIColor.Label,
         IsAccessibilityElement=true,
@@ -306,10 +286,8 @@ sealed class SearchHistoryHeaderView : UITableViewHeaderFooterView
         clearButton.SetTitle("清空",UIControlState.Normal);
         clearButton.TitleLabel!.Font=UIFont.PreferredSubheadline ?? UI.BodyFont;
         clearButton.TitleLabel.AdjustsFontForContentSizeCategory=true;
-        clearButton.TintColor=UIColor.SecondaryLabel;
         clearButton.IsAccessibilityElement=true;
-        clearButton.AccessibilityLabel="清空";
-        clearButton.AccessibilityHint="清空所有搜索历史";
+        clearButton.AccessibilityLabel="清空搜索历史";
         clearButton.AccessibilityIdentifier="search.history.clear";
         clearButton.TouchUpInside+=(_,_)=>onClear?.Invoke();
 
@@ -317,10 +295,11 @@ sealed class SearchHistoryHeaderView : UITableViewHeaderFooterView
         ContentView.AddSubview(clearButton);
         var g=ContentView.LayoutMarginsGuide;
         NSLayoutConstraint.ActivateConstraints([
+            ContentView.HeightAnchor.ConstraintGreaterThanOrEqualTo(48),
             titleLabel.LeadingAnchor.ConstraintEqualTo(g.LeadingAnchor),
             titleLabel.TrailingAnchor.ConstraintLessThanOrEqualTo(clearButton.LeadingAnchor,-8),
-            titleLabel.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,10),
-            titleLabel.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-6),
+            titleLabel.TopAnchor.ConstraintEqualTo(ContentView.TopAnchor,8),
+            titleLabel.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor,-8),
             clearButton.TrailingAnchor.ConstraintEqualTo(g.TrailingAnchor),
             clearButton.CenterYAnchor.ConstraintEqualTo(titleLabel.CenterYAnchor),
             clearButton.WidthAnchor.ConstraintGreaterThanOrEqualTo(44),
@@ -436,7 +415,7 @@ class Page : UITableViewController
 {
     public record Option(string Label,Action Run,bool Destructive=false);
     public record MenuChoice(string[] Options,int Selected,Action<int> Choose);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null,string? BookKey=null);
+    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null,string? BookKey=null,bool Destructive=false);
     sealed class Section(string? title)
     {
         public string? Title {get;}=title;
@@ -461,10 +440,10 @@ class Page : UITableViewController
         initialTarget=(section,row);
         return this;
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false,string? bookKey=null)
+    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false,string? bookKey=null,bool destructive=false)
     {
         if(sections.Count==0) sections.Add(new Section(null));
-        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading,BookKey:bookKey));
+        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading,BookKey:bookKey,Destructive:destructive));
     }
     public void Menu(string name,string[] options,int selected,Action<int> choose)
     {
@@ -483,9 +462,7 @@ class Page : UITableViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(TableView,()=>sections.Count,s=>s>=0 && s<sections.Count && !string.IsNullOrEmpty(sections[s].Title))
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>!string.IsNullOrEmpty(page.sections[s].Title));
     }
     public override void ViewWillAppear(bool animated)
     {
@@ -586,6 +563,7 @@ class Page : UITableViewController
             return updated;
         };
         var content=UI.Text(item.Name,item.Detail);
+        if(item.Destructive) content.TextProperties.Color=UIColor.SystemRed;
         if ((item.Cover is {Length:>0} || item.BookKey!=null) && !UI.Large && table.Bounds.Width>=360) {
             content.Image=BookArt.Cover(item.BookKey??item.Name,item.Name,item.Cover,44f,60f);
             content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(44,60);
@@ -605,7 +583,7 @@ class Page : UITableViewController
         } else {
             cell.AccessoryView=null;
             cell.Accessory=item.Selected ? UITableViewCellAccessory.Checkmark
-                : (item.Run!=null && item.Adjust==null ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None);
+                : (!item.Destructive && item.Run!=null && item.Adjust==null ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None);
         }
         cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
         cell.IsAccessibilityElement=true;

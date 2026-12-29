@@ -28,7 +28,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             SearchBarStyle=UISearchBarStyle.Minimal,
             Delegate=this
         };
-        searchBar.AccessibilityLabel="搜索书架";
+        searchBar.IsAccessibilityElement=false;
         searchBar.AccessibilityIdentifier="shelf.searchbar";
         searchBar.SearchTextField.AccessibilityLabel="搜索书架";
         searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
@@ -47,13 +47,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(
-                TableView,
-                ()=>ShowHistory?2:1,
-                _=>true,
-                h=>h is SearchHistoryHeaderView sh ? sh.TitleElement : h)
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>true);
         ReloadMatches();
     }
 
@@ -92,17 +86,12 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         searchBar.Text=query;
         searchBar.ResignFirstResponder();
         ReloadMatches();
+        UI.ScrollToStart(TableView);
         UI.SuccessHaptic();
         UI.Say($"搜索完成，共 {matches.Length} 条结果");
     }
 
-    void DeleteHistoryTerm(string term)
-    {
-        Db.DeleteSearchHistory(HistoryScope,term);
-        UI.SuccessHaptic();
-        ReloadMatches();
-        UI.Say($"已删除搜索历史，{term}");
-    }
+    void DeleteHistoryTerm(string term)=>UI.DeleteHistoryTerm(this,HistoryScope,term,ReloadMatches);
 
     void ConfirmClearHistory()
     {
@@ -110,6 +99,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             Db.ClearSearchHistory(HistoryScope);
             UI.SuccessHaptic();
             ReloadMatches();
+            UI.ScrollToStart(TableView);
             UI.Say("已清空搜索历史");
         },destructive:true);
     }
@@ -121,6 +111,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             hasSearched=false;
             query="";
             ReloadMatches();
+            UI.ScrollToStart(TableView);
         }
     }
 
@@ -237,16 +228,15 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             new UIAccessibilityCustomAction("图书详情",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"详情");return true;})),
             new UIAccessibilityCustomAction("目录",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"目录");return true;})),
             new UIAccessibilityCustomAction("书签",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"书签");return true;})),
-            new UIAccessibilityCustomAction("从书架移除",(UIAccessibilityCustomActionHandler)(_=>{
-                Screens.ConfirmRemoveBook(this,e.Id,e.Title,()=>{
-                    onShelfChanged();
-                    ReloadMatches();
-                });
-                return true;
-            }))
+            new UIAccessibilityCustomAction("从书架移除",(UIAccessibilityCustomActionHandler)(_=>{RemoveEntry(e);return true;}))
         ];
         return cell;
     }
+
+    void RemoveEntry(Entry e)=>Screens.ConfirmRemoveBook(this,e.Id,e.Title,()=>{
+        onShelfChanged();
+        ReloadMatches();
+    });
 
     public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)
     {
@@ -258,7 +248,19 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
                 return UIMenu.Create([del]);
             });
         }
-        return null;
+        if(path.Section!=(ShowHistory?1:0) || path.Row>=matches.Length) return null;
+        var entry=matches[path.Row];
+        return UIContextMenuConfiguration.Create(null,null,_=>{
+            var remove=UIAction.Create("从书架移除",UIImage.GetSystemImage("trash"),null,
+                _=>BeginInvokeOnMainThread(()=>RemoveEntry(entry)));
+            remove.Attributes=UIMenuElementAttributes.Destructive;
+            return UIMenu.Create([
+                UIAction.Create("图书详情",UIImage.GetSystemImage("info.circle"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"详情"))),
+                UIAction.Create("目录",UIImage.GetSystemImage("list.bullet"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"目录"))),
+                UIAction.Create("书签",UIImage.GetSystemImage("bookmark"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"书签"))),
+                remove
+            ]);
+        });
     }
 
     public override void RowSelected(UITableView table,NSIndexPath path)

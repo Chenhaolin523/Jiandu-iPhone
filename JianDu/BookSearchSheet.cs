@@ -49,7 +49,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             SearchBarStyle=UISearchBarStyle.Minimal,
             Delegate=this
         };
-        searchBar.AccessibilityLabel="搜索全文";
+        searchBar.IsAccessibilityElement=false;
         searchBar.AccessibilityIdentifier="booksearch.bar";
         searchBar.SearchTextField.AccessibilityLabel="搜索全文";
         searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
@@ -84,9 +84,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(TableView,()=>1,s=>s==0 && !string.IsNullOrEmpty(HeaderText))
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>!string.IsNullOrEmpty(page.HeaderText));
     }
 
     public override void ViewDidAppear(bool animated)
@@ -120,7 +118,9 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     [Export("searchBar:textDidChange:")]
     public void TextChanged(UISearchBar bar,string searchText)
     {
-        if(!searching && string.IsNullOrWhiteSpace(searchText) && (hasSearched || failure!=null)) {
+        if(string.IsNullOrWhiteSpace(searchText) && (hasSearched || failure!=null)) {
+            CancelSearch();
+            searching=false;
             hasSearched=false;
             failure=null;
             query="";

@@ -108,9 +108,7 @@ partial class Reader : UITableViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(TableView,()=>book.Chapters.Length,s=>s>=0 && s<book.Chapters.Length)
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>true);
     }
     public override void ViewWillAppear(bool animated)
     {

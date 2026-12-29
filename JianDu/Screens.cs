@@ -107,9 +107,9 @@ static class Screens
                 p.Refresh();
                 UI.SuccessHaptic();
                 UI.Say($"已导入{book.Title}，共{book.Chapters.Length}章");
-            }),"TXT、EPUB、MOBI、AZW3、PDF、DOCX 等",symbol:"square.and.arrow.down");
+            }),UI.Large?"TXT、EPUB 等":"TXT、EPUB、MOBI、AZW3、PDF、DOCX 等",symbol:"square.and.arrow.down");
             var all=Db.Shelf();
-            p.Add("搜索图书",()=>p.Push(new ShelfSearchPage(p.Refresh)),"按书名或作者搜索书架",symbol:"magnifyingglass");
+            p.Add("搜索图书",()=>p.Push(new ShelfSearchPage(p.Refresh)),"按书名或作者",symbol:"magnifyingglass");
             var groups=all.Select(x=>x.Group).Where(x=>x!="").Distinct().ToList();
             if (groups.Count>0 || group!="") p.Add("选择分组",()=>p.Push(new Page("分组",q=> {
                 foreach(var g in groups.Prepend("")) q.Add(g==""?"所有分组":g,()=>{group=g;q.Back();},selected:g==group);
@@ -169,7 +169,7 @@ static class Screens
             p.Add("切换书源",()=>SearchBox(p,b.Title,e,excludeSourceUrl:b.Source),"查找其他版本，原书仍会保留",symbol:"arrow.triangle.2.circlepath");
         }
         p.Add("阅读时长",null,Duration(e.Seconds),symbol:"clock");
-        p.Add("从书架移除",()=>ConfirmRemoveBook(p,id,b.Title,p.Back));
+        p.Add("从书架移除",()=>ConfirmRemoveBook(p,id,b.Title,p.Back),destructive:true);
     });
     internal static string Duration(long seconds) => $"{seconds/60} 分 {seconds%60} 秒";
     internal static void Read(Page p,Book book,int c,int r,bool explicitLocation=true) => p.Work("正在打开章节",async ct=> {
@@ -197,7 +197,7 @@ static class Screens
         if(AudioPlayer.Shared.IsBook(b.Id) && AudioPlayer.Shared.Speaking)
             currentChapter=AudioPlayer.Shared.Chapter;
         else if(currentChapter<0)
-            currentChapter=Db.Shelf().FirstOrDefault(e=>e.Id==b.Id)?.At.Chapter??-1;
+            currentChapter=Db.ShelfPosition(b.Id)?.Chapter??-1;
         var page=new Page("目录",p=>{
             for(int i=0;i<b.Chapters.Length;i++){
                 int c=i;
@@ -445,9 +445,9 @@ static class Screens
         int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
         string summary=$"共 {all.Count} 个书源：入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。";
         if(invalid.Length>0) {
-            summary+="\n仅检测入口响应和规则完整性。点按「清理无效源」将删除无效书源，并保留可访问、待复查和已停用的书源；如需逐条查看原因请打开「查看检查明细」。";
+            summary+="\n仅清理确认无效的书源。具体原因见检查明细。";
         } else if(review.Length>0) {
-            summary+="\n没有确认无效的书源。超时、限流或格式受限的书源列入待复查，请打开「查看检查明细」逐条复查或处理。";
+            summary+="\n待复查书源已保留，可在检查明细中逐条处理。";
         } else {
             summary+="\n所有已启用书源均检测正常，无需清理。";
         }
@@ -544,7 +544,7 @@ static class Screens
         return clean[..len]+"…";
     }
     public static Page Discover()=>new("发现",p=>{
-        p.Add("多书源搜索",()=>SearchBox(p),$"当前范围：{ScopeLabel(CurrentScope)}",symbol:"magnifyingglass");
+        p.Add("多书源搜索",()=>SearchBox(p,keepHistory:true),$"当前范围：{ScopeLabel(CurrentScope)}",symbol:"magnifyingglass");
         p.Add("搜索范围",()=>p.Push(new Page("搜索范围",q=>{
             for(int i=0;i<ScopeLabels.Length;i++) {
                 int n=i;
@@ -561,7 +561,7 @@ static class Screens
         if (sources.Count==0) p.Add("暂无可用的文字书源，请在「设置 → 书源管理」中导入或查看原因。");
         foreach(var src in sources) {
             bool hasSearch=src.Rule("searchUrl")!="";
-            var categories=src.Categories();
+            var categories=src.Categories().ToArray();
             if(!hasSearch && categories.Length==0) continue;
             p.Header(src.Name);
             if(hasSearch) p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name,symbol:"magnifyingglass");
@@ -569,7 +569,7 @@ static class Screens
                 p.Add(option.Name,()=>p.Push(new OnlineSearchPage(option.Name,[src],"",option.Url,null,SearchScope.All,runImmediately:true)));
         }
     });
-    static void SearchBox(Page p,string term="",Entry? previous=null,Source? only=null,string? excludeSourceUrl=null)
+    static void SearchBox(Page p,string term="",Entry? previous=null,Source? only=null,string? excludeSourceUrl=null,bool keepHistory=false)
     {
         Source[] all=only==null ? Db.Sources().Where(s=>excludeSourceUrl==null || s.Url!=excludeSourceUrl).ToArray():[only];
         var sources=all.Where(s=>s.Runnable && s.Rule("searchUrl")!="").ToArray();
@@ -581,11 +581,11 @@ static class Screens
         bool immediate=!string.IsNullOrWhiteSpace(term) && excludeSourceUrl!=null;
         if(immediate) scope=SearchScope.Title;
         string title=only?.Name??"多书源搜索";
-        p.Push(new OnlineSearchPage(title,sources,term,null,previous,scope,runImmediately:immediate));
+        p.Push(new OnlineSearchPage(title,sources,term,null,previous,scope,runImmediately:immediate,keepHistory:keepHistory));
     }
     internal static async Task<Book> SaveToShelf(Book book,Entry? previous,CancellationToken ct)
     {
-        var existing=Db.Shelf().Any(e=>e.Id==book.Id);
+        var existing=Db.ShelfPosition(book.Id)!=null;
         if(!existing) await Storage(db=>{db.Save(book);return true;},ct);
         if(previous!=null && !existing) {
             var old=(await Storage(db=>db.Open(previous.Id,false),ct)).Chapters;
@@ -640,22 +640,21 @@ static class Screens
             p.Add("来源",()=>SearchBox(p,title,previous,excludeSourceUrl:hit.Source.Url),
                 $"{hit.Source.Name} · 轻点在其他来源中搜索此书",symbol:"arrow.triangle.2.circlepath");
             string bookId=loaded?.Id ?? Book.Key(hit.Link);
-            var shelfEntry=Db.Shelf().FirstOrDefault(e=>e.Id==bookId);
-            if(shelfEntry is {} existing) {
-                bool hasProgress=existing.At.Modified>0;
+            if(Db.ShelfPosition(bookId) is {} existing) {
+                bool hasProgress=existing.Modified>0;
                 string readTitle=hasProgress?"继续阅读":"开始阅读";
-                string readDetail=loaded!=null && existing.At.Chapter<loaded.Chapters.Length
-                    ? loaded.Chapters[existing.At.Chapter].Title
-                    : (hasProgress ? $"第 {existing.At.Chapter+1} 章" : "轻点开始阅读");
+                string readDetail=loaded!=null && existing.Chapter>=0 && existing.Chapter<loaded.Chapters.Length
+                    ? loaded.Chapters[existing.Chapter].Title
+                    : (hasProgress ? $"第 {existing.Chapter+1} 章" : "轻点开始阅读");
                 p.Add(readTitle,()=>p.Work("正在打开图书",async ct=>{
                     var saved=await Storage(db=>db.Open(bookId,false),ct);
-                    var latest=Db.Shelf().FirstOrDefault(x=>x.Id==bookId) ?? existing;
-                    int c=Math.Clamp(latest.At.Chapter,0,saved.Chapters.Length-1);
+                    var latest=Db.ShelfPosition(bookId) ?? existing;
+                    int c=Math.Clamp(latest.Chapter,0,saved.Chapters.Length-1);
                     await EnsureChapter(saved,c,ct);
                     ct.ThrowIfCancellationRequested();
-                    if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.At.Row));
+                    if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.Row));
                 }),readDetail,symbol:"book.fill");
-                p.Add("从书架移除",()=>ConfirmRemoveBook(p,bookId,title,p.Refresh));
+                p.Add("从书架移除",()=>ConfirmRemoveBook(p,bookId,title,p.Refresh),destructive:true);
             } else if(loaded!=null) {
                 var book=loaded;
                 p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{

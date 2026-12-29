@@ -140,6 +140,10 @@ public sealed class Library : IDisposable
             cover=coalesce(excluded.cover,books.cover),source=excluded.source,body=excluded.body
             """,book.Id,book.Title,book.Author,book.Chapters.Length,book.Cover,book.Source,data);
     }
+    public HashSet<string> ShelfIds()=>Rows("SELECT id FROM books",r=>r.GetString(0)).ToHashSet();
+    public Position? ShelfPosition(string id)=>Rows(
+        "SELECT chapter,rownum,modified FROM books WHERE id=@p0",
+        r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),id).SingleOrDefault();
     public List<Entry> Shelf() => Rows("SELECT id,title,author,grp,count,chapter,rownum,modified,seconds,cover,source FROM books ORDER BY modified DESC,title",
         r => new Entry(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
             new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.IsDBNull(9)? null : (byte[])r[9],r.GetString(10)));
@@ -205,7 +209,7 @@ public sealed class Library : IDisposable
         Run("UPDATE books SET seconds=@p1 WHERE id=@p0",book.Id,item.Seconds);
     });
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
-    public List<string> SearchHistory(string scope,int limit=30) => Rows(
+    public List<string> SearchHistory(string scope,int limit=50) => Rows(
         "SELECT term FROM search_history WHERE scope=@p0 ORDER BY modified DESC,rowid DESC LIMIT @p1",
         r=>r.GetString(0),scope,Math.Max(1,limit));
     public void AddSearchHistory(string scope,string term)
@@ -227,8 +231,11 @@ public sealed class Library : IDisposable
                 """,scope);
         });
     }
-    public void DeleteSearchHistory(string scope,string term) =>
-        Run("DELETE FROM search_history WHERE scope=@p0 AND term=@p1",scope,term);
+    public bool DeleteSearchHistory(string scope,string term)
+    {
+        using var cmd=Command("DELETE FROM search_history WHERE scope=@p0 AND term=@p1",scope,term);
+        return cmd.ExecuteNonQuery()==1;
+    }
     public void ClearSearchHistory(string scope) =>
         Run("DELETE FROM search_history WHERE scope=@p0",scope);
     public void Add(string id,Mark m) => Run("INSERT OR IGNORE INTO marks VALUES(@p0,@p1,@p2,@p3)",id,m.Chapter,m.Row,m.Label);

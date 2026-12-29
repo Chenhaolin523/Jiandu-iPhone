@@ -178,7 +178,16 @@ try {
     Check(db2.SearchHistory("shelf").SequenceEqual(["岛上来信"]),"单条删除搜索历史");
     db2.ClearSearchHistory("shelf");
     Check(db2.SearchHistory("shelf").Count==0 && db2.SearchHistory("online").Count==1,"清空搜索历史仅影响当前范围");
+    for(int i=0;i<53;i++) db2.AddSearchHistory("online",$"  记录{i}  ");
+    db2.AddSearchHistory("online","  ");
+    var recent=db2.SearchHistory("online");
+    Check(recent.Count==50 && recent[0]=="记录52" && recent[^1]=="记录3","最近五十条历史全部可见，空白不入库");
+    Check(db2.DeleteSearchHistory("online","记录31") && !db2.DeleteSearchHistory("online","记录31") &&
+        db2.SearchHistory("online").Count==49,"单条删除只生效一次，其他搜索记录不受影响");
+    Check(db2.ShelfIds().Contains(e.Id) && db2.ShelfPosition(e.Id)==db2.Shelf().Single().At,"搜索结果的书架状态与实际阅读进度一致");
     db2.Delete(e.Id);
+    Check(!db2.ShelfIds().Contains(e.Id) && db2.ShelfPosition(e.Id)==null && db2.SearchHistory("online").Count==49,
+        "移除后搜索结果回到未入架状态并保留搜索历史");
     Check(db2.Shelf().Count==0 && db2.Marks(e.Id).Count==0,"删除书籍和关联书签");
     Console.WriteLine($"{passed} checks passed");
 } finally {dir.Delete(true);}

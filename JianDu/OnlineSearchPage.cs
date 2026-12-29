@@ -7,6 +7,7 @@ using static State;
 sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
 {
     const string HistoryScope="online";
+    readonly bool keepHistory;
     readonly Source[] sources;
     readonly Entry? previous;
     readonly string? categoryUrl;
@@ -34,11 +35,12 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     record RowItem(string Name,string? Detail,Action? Run,Page.Option[]? Options=null,string? Symbol=null,bool Loading=false,Func<bool,string?>? Adjust=null,string? Hint=null,bool ShowDisclosure=true);
     readonly List<Section> sections=[];
 
-    public OnlineSearchPage(string title,Source[] sources,string initialTerm,string? category,Entry? previous,SearchScope initialScope,bool runImmediately)
+    public OnlineSearchPage(string title,Source[] sources,string initialTerm,string? category,Entry? previous,SearchScope initialScope,bool runImmediately,bool keepHistory=false)
         : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
         if(category!=null) NavigationItem.BackButtonTitle=title;
+        this.keepHistory=keepHistory;
         this.sources=sources;
         this.previous=previous;
         this.categoryUrl=category;
@@ -67,8 +69,8 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         searchBar.Placeholder=activeScope==SearchScope.All
             ? $"搜索 {sources.Length} 个书源，按书名或作者"
             : $"搜索 {sources.Length} 个书源，{Screens.ScopeLabel(activeScope)}";
-        searchBar.AccessibilityLabel="多书源搜索";
-        searchBar.SearchTextField.AccessibilityLabel="多书源搜索";
+        searchBar.IsAccessibilityElement=false;
+        searchBar.SearchTextField.AccessibilityLabel=keepHistory?"多书源搜索":"搜索图书";
     }
 
     public override bool AccessibilityPerformEscape()
@@ -84,13 +86,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(
-                TableView,
-                ()=>sections.Count,
-                s=>s>=0 && s<sections.Count && (sections[s].IsHistory || !string.IsNullOrEmpty(sections[s].Title)),
-                h=>h is SearchHistoryHeaderView sh ? sh.TitleElement : h)
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>page.sections[s].IsHistory || !string.IsNullOrEmpty(page.sections[s].Title));
         Rebuild();
     }
 
@@ -123,11 +119,15 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     [Export("searchBar:textDidChange:")]
     public void TextChanged(UISearchBar bar,string searchText)
     {
-        if(!searching && categoryUrl==null && string.IsNullOrWhiteSpace(searchText) && hasSearched) {
+        if(categoryUrl==null && string.IsNullOrWhiteSpace(searchText) && hasSearched) {
+            activeTask?.Cancel();
+            activeTask=null;
+            searching=false;
             hasSearched=false;
             query="";
             filter="";
             Rebuild();
+            UI.ScrollToStart(TableView);
         }
     }
 
@@ -157,13 +157,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         BeginSearch(term);
     }
 
-    void DeleteHistoryTerm(string term)
-    {
-        Db.DeleteSearchHistory(HistoryScope,term);
-        UI.SuccessHaptic();
-        Rebuild();
-        UI.Say($"已删除搜索历史，{term}");
-    }
+    void DeleteHistoryTerm(string term)=>UI.DeleteHistoryTerm(this,HistoryScope,term,Rebuild);
 
     void ConfirmClearHistory()
     {
@@ -171,6 +165,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             Db.ClearSearchHistory(HistoryScope);
             UI.SuccessHaptic();
             Rebuild();
+            UI.ScrollToStart(TableView);
             UI.Say("已清空搜索历史");
         },destructive:true);
     }
@@ -195,13 +190,14 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         var ct=task.Token;
 
         query=term;
-        if(categoryUrl==null && !string.IsNullOrWhiteSpace(term))
+        if(keepHistory && !string.IsNullOrWhiteSpace(term))
             Db.AddSearchHistory(HistoryScope,term);
         hasSearched=true;
         searching=true;
         lock(syncLock) { liveBooks.Clear(); liveErrors.Clear(); finished=0; }
         filter="";
         Rebuild();
+        UI.ScrollToStart(TableView);
         UI.Say(string.IsNullOrEmpty(term)?"正在加载":$"正在搜索{term}");
 
         try {
@@ -271,7 +267,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         }
 
         if(!hasSearched) {
-            if(categoryUrl==null) {
+            if(keepHistory) {
                 var history=Db.SearchHistory(HistoryScope);
                 if(history.Count>0) {
                     sections.Add(new Section("搜索历史",isHistory:true));
@@ -328,14 +324,15 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                 AddRow(new RowItem("当前搜索范围下无匹配结果",$"已有 {books.Length} 条总结果，轻点切换为「全部」查看",()=>{activeScope=SearchScope.All;UpdateSearchPlaceholder();Rebuild();},Symbol:"arrow.counterclockwise"));
         }
 
-        var shelfIds=Db.Shelf().Select(e=>e.Id).ToHashSet();
+        var shelfIds=Db.ShelfIds();
         foreach(var hit in shown) {
             var currentHit=hit;
             string bookId=Book.Key(currentHit.Link);
             bool inShelf=shelfIds.Contains(bookId);
             string authorText=string.IsNullOrWhiteSpace(currentHit.Author)?"作者未知":currentHit.Author;
             string introText=string.IsNullOrWhiteSpace(currentHit.Intro)?"无":Screens.TrimIntro(currentHit.Intro);
-            string desc=$"{authorText} · {currentHit.Source.Name}\n简介：{introText}";
+            string status=inShelf?"已在书架 · ":"";
+            string desc=$"{status}{authorText} · {currentHit.Source.Name}\n简介：{introText}";
             var options=new Page.Option[] {
                 inShelf
                     ? new("从书架移除",()=>RemoveResultFromShelf(bookId,currentHit.Name),Destructive:true)
@@ -362,7 +359,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         try {
             var loaded=await Web.Details(hit,cts.Token);
             cts.Token.ThrowIfCancellationRequested();
-            bool already=Db.Shelf().Any(e=>e.Id==loaded.Id);
+            bool already=Db.ShelfPosition(loaded.Id)!=null;
             await Screens.SaveToShelf(loaded,previous,cts.Token);
             Rebuild();
             UI.SuccessHaptic();
@@ -378,7 +375,6 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
 
     void RemoveResultFromShelf(string bookId,string title)
     {
-        if(searching) activeTask?.Cancel();
         Screens.ConfirmRemoveBook(this,bookId,title,Rebuild);
     }
 

@@ -183,9 +183,7 @@ sealed class SourceCheckDetailPage : UITableViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        TableView.AccessibilityCustomRotors=[
-            UI.HeadingRotor(TableView,()=>groups.Count,s=>s>=0 && s<groups.Count)
-        ];
+        UI.InstallHeadingRotor(this,static (page,s)=>true);
     }
     public override void ViewWillAppear(bool animated)
     {
