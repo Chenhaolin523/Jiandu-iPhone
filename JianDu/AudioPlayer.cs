@@ -30,16 +30,15 @@ sealed class AudioPlayer
     SpeechEvents? synthDelegate;
     AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep,idleRelease,bgRelease;
-    nint bgTaskId=UIApplication.BackgroundTaskInvalid;
+    NSTimer? sleep,idleRelease;
     long speechSession,deadline,pausedAtMs,lastAutoResume,sampleTime,listenStarted;
     int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes,sampleOffset,utteranceOrigin;
     double measuredRate;
     bool speaking,paused,ownsSession,resumeAfterCall,interrupted,needsRestart;
     const int Lookahead=4;
-    // Release the system audio session after 5 minutes paused in foreground, or 30 seconds paused in background.
-    const double IdlePauseMinutes=5;
-    const double BackgroundPauseGraceSeconds=30;
+    // Keep paused audio session available for lock-screen and headphone resume (synth is already disposed -> 0% background CPU).
+    // Release automatically when another app takes audio focus or after 30 minutes idle in foreground.
+    const double IdlePauseMinutes=30;
 
     public Book? CurrentBook {get;private set;}
     public int Chapter {get;private set;}
@@ -95,40 +94,12 @@ sealed class AudioPlayer
             if(e.Hint==AVAudioSessionSilenceSecondaryAudioHintType.Begin)
                 Dispatch(()=>{ if(speaking && paused) Stop(); });
         }));
-        audioObservers.Add(UIApplication.Notifications.ObserveDidEnterBackground((_,_)=>{
-            Dispatch(OnEnterBackground);
-        }));
         audioObservers.Add(UIApplication.Notifications.ObserveWillEnterForeground((_,_)=>{
             Dispatch(OnEnterForeground);
         }));
     }
-    void EndBackgroundGrace()
-    {
-        bgRelease?.Invalidate();bgRelease?.Dispose();bgRelease=null;
-        if(bgTaskId!=UIApplication.BackgroundTaskInvalid) {
-            UIApplication.SharedApplication.EndBackgroundTask(bgTaskId);
-            bgTaskId=UIApplication.BackgroundTaskInvalid;
-        }
-    }
-    void OnEnterBackground()
-    {
-        if(!speaking || !paused || !ownsSession) return;
-        EndBackgroundGrace();
-        bgTaskId=UIApplication.SharedApplication.BeginBackgroundTask("ReadBoxPausedAudioRelease",()=>{
-            Dispatch(()=>{
-                if(speaking && paused) Stop();
-                EndBackgroundGrace();
-            });
-        });
-        bgRelease=NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(BackgroundPauseGraceSeconds),_=>{
-            bgRelease=null;
-            if(speaking && paused) Stop();
-            EndBackgroundGrace();
-        });
-    }
     void OnEnterForeground()
     {
-        EndBackgroundGrace();
         if(!speaking || !paused) return;
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if((pausedAtMs>0 && now-pausedAtMs>=(long)(IdlePauseMinutes*60000)) ||
@@ -138,7 +109,6 @@ sealed class AudioPlayer
     }
     void CancelIdleRelease()
     {
-        EndBackgroundGrace();
         idleRelease?.Invalidate();idleRelease?.Dispose();idleRelease=null;
         pausedAtMs=0;
     }
@@ -150,8 +120,6 @@ sealed class AudioPlayer
             idleRelease=null;
             if(speaking && paused) Stop();
         });
-        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Background)
-            OnEnterBackground();
     }
 
     static void Dispatch(Action action)=>NSRunLoop.Main.BeginInvokeOnMainThread(action);
