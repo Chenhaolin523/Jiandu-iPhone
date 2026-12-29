@@ -245,6 +245,48 @@ static class RegressionChecks
         var trackedOnline=new Book("hist-1","远山来信","作者甲",[new("第一章",["甲"],"https://book.invalid/1"),new("第二章",["乙"],"https://book.invalid/2")],"https://book.invalid","https://book.invalid/book1",Intro:"简介");
         library.Save(trackedOnline);
         const long openedAt=1767000000000L;
+        string legacyPath=Path.Combine(folder,"pre-opened.db");
+        using(var old=new Library(legacyPath)) {
+            old.Save(book);
+            old.Move(book.Id,1,0);
+            old.RecordHistory(trackedOnline,0,0);
+        }
+        using(var connection=new SqliteConnection($"Data Source={legacyPath};Pooling=False")) {
+            connection.Open();
+            using var command=connection.CreateCommand();
+            command.CommandText="""
+                ALTER TABLE books DROP COLUMN opened;
+                ALTER TABLE history DROP COLUMN opened;
+                UPDATE books SET modified=1000;
+                UPDATE history SET modified=2000;
+                """;
+            command.ExecuteNonQuery();
+        }
+        using(var upgraded=new Library(legacyPath)) {
+            check(upgraded.Shelf().Single().LastOpened==1000 && upgraded.History().Single().LastOpened==2000,
+                "旧库升级保留在架和已移除书籍的历史时间");
+            upgraded.Apply(new Snapshot(1,[new(book.Id,new(0,1,5000),[])]));
+            upgraded.Move(trackedOnline.Id,1,0);
+        }
+        using(var reopened=new Library(legacyPath)) {
+            check(reopened.Shelf().Single() is {LastOpened:1000,At.Modified:5000} &&
+                reopened.History().Single().LastOpened==2000,"同步、后台更新及重启不会改写旧版最后打开时间");
+        }
+        using(var preview=new Library(":memory:")) {
+            preview.MarkOpened(trackedOnline.Id,openedAt);
+            check(preview.History().Count==0,"仅打开试读页不创建可恢复的记录");
+            preview.RecordHistory(trackedOnline,0,0,openedAt);
+            var oldItem=preview.History().Single();
+            preview.RecordHistory(trackedOnline,1,0);
+            preview.Count(trackedOnline.Id,21);
+            preview.RestoreHistory(trackedOnline,oldItem);
+            check(preview.Shelf().Single() is {LastOpened:openedAt,Seconds:21,At.Chapter:1},
+                "恢复时采用最新进度和时长，保留试读最初的打开时间");
+            preview.MarkOpened(trackedOnline.Id,openedAt-100);
+            preview.RecordHistory(trackedOnline,1,0);
+            check(preview.Shelf().Single().LastOpened==openedAt-100 &&
+                preview.History().Single().LastOpened==openedAt-100,"系统时间回调后以实际再次打开的时间为准");
+        }
         library.MarkOpened(trackedOnline.Id,openedAt);
         library.RecordHistory(trackedOnline,1,0);
         library.Count(trackedOnline.Id,45);
@@ -258,7 +300,7 @@ static class RegressionChecks
         library.RestoreHistory(trackedOnline,history.Single());
         var restored=library.Shelf().Single(x=>x.Id==trackedOnline.Id);
         check(restored.At.Chapter==1 && restored.Seconds==45 && library.History().Single().Seconds==45 &&
-            restored.LastOpened==openedAt,
+            restored.LastOpened==openedAt && restored.At.Modified==history.Single().At.Modified,
             "恢复在线书籍后时长不重复累加且保留最后一次打开时间");
         library.Count(trackedOnline.Id,12);
         library.Delete(trackedOnline.Id);

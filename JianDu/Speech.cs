@@ -80,7 +80,7 @@ partial class Reader
         CancelPendingFocus();
         n=Math.Clamp(n,0,Lines.Length-1);
         Save(n,force:true);
-        Db.RecordHistory(book,chapter,n);
+        Db.RecordHistory(book,chapter,n,openedAt);
         AudioPlayer.Shared.Start(book,chapter,n,offset);
         SyncPlayButton();
     }

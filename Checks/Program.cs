@@ -154,12 +154,18 @@ try {
         return new(HttpStatusCode.Created);
     }));
     await new Dav(first).Sync(local,"https://dav.invalid/a","tester","dummy",default);
+    db2.MarkOpened(e.Id,1744000000000L);
     var archive=Path.Combine(dir.FullName,"shelf.zip");
     Check(Backup.Write(db2,archive)==1,"ZIP 导出书架");
     using(var other=new Library(":memory:")) {
         var saved=Backup.Read(archive);
         Check(other.Restore(saved)==1 && other.Open(e.Id).Chapters.Length==2 && other.Marks(e.Id).Count==2 &&
             other.Shelf()[0].Group=="常读","ZIP 恢复正文、书签和分组");
+        Check(other.Shelf().Single().LastOpened==1744000000000L,"ZIP 备份还原后独立保留最后打开时间");
+        using(var legacy=new Library(":memory:")) {
+            legacy.Restore([saved[0] with {Opened=null}]);
+            Check(legacy.Shelf().Single().LastOpened==saved[0].At.Modified,"旧备份使用备份中的进度时间，不记为刚打开");
+        }
         other.Move(e.Id,0,0);
         Check(other.Restore(saved)==0 && other.Shelf()[0].At.Chapter==0,"重复恢复不覆盖已有书籍");
     }

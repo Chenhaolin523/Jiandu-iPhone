@@ -16,7 +16,8 @@ partial class Reader : UITableViewController
     NSTimer? focusCommit,chapterAnnounce;
     int chapter,row;
     long started;
-    bool active,commitReadingPosition,markedOpened;
+    long openedAt;
+    bool active,commitReadingPosition;
     bool reflowing;
     double priorWidth,lastReadingY;
     readonly UIBarButtonItem previous,next,more;
@@ -175,9 +176,9 @@ partial class Reader : UITableViewController
         AttachAudio();
         State.MagicTap=PerformMagicTap;
         UpdateReadingClock();
-        if(!markedOpened) {
-            markedOpened=true;
-            Db.MarkOpened(book.Id);
+        if(openedAt==0) {
+            openedAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Db.MarkOpened(book.Id,openedAt);
         }
         Save(row,true);
         Reveal(!IsPlayingThisBook);
@@ -215,7 +216,7 @@ partial class Reader : UITableViewController
         }
         if(commitReadingPosition && !speaking) {
             Save(row,true);
-            if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row);
+            if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row,openedAt);
         }
         commitReadingPosition=false;
         State.MagicTap=null;
@@ -319,7 +320,7 @@ partial class Reader : UITableViewController
             TableView.IndexPathsForVisibleRows is {Length:>0} paths) {
             var first=paths.OrderBy(p=>p.Section).ThenBy(p=>p.Row).First();
             SelectPosition(first.Section,first.Row);
-            Db.RecordHistory(book,chapter,row);
+            Db.RecordHistory(book,chapter,row,openedAt);
         }
     }
 
@@ -483,7 +484,7 @@ partial class Reader : UITableViewController
         int n=path.Row,c=path.Section;
         if(!ready.Contains(c)) {Change(c,0);return;}
         SelectPosition(c,n,true);
-        Db.RecordHistory(book,chapter,row);
+        Db.RecordHistory(book,chapter,row,openedAt);
         var alert=UIAlertController.Create($"第 {n+1} 段",null,UIAlertControllerStyle.Alert);
         alert.AddAction(UIAlertAction.Create(marked.Contains((c,n))?"删除书签":"添加书签",UIAlertActionStyle.Default,_=>Bookmark(c,n)));
         alert.AddAction(UIAlertAction.Create("从本段朗读",UIAlertActionStyle.Default,_=>Start(n)));
@@ -512,7 +513,7 @@ partial class Reader : UITableViewController
             SelectPosition(targetChapter,clampedRow,true);
             offset=Math.Clamp(targetOffset,0,Math.Max(0,Lines[row].Length-1));
             AudioPlayer.Shared.SelectLocation(book,chapter,row,offset);
-            Db.RecordHistory(book,chapter,row);
+            Db.RecordHistory(book,chapter,row,openedAt);
             SyncChapterButtons();
             Reveal(true,focusParagraph:true);
             UI.Haptic();
@@ -541,7 +542,7 @@ partial class Reader : UITableViewController
             if(IsPlayingThisBook) Pause();
             SelectPosition(chapter,target-1,true);
             AudioPlayer.Shared.SyncPosition(book,chapter,row,0);
-            Db.RecordHistory(book,chapter,row);
+            Db.RecordHistory(book,chapter,row,openedAt);
             Reveal(true);
         })));
         items.Add(Item("查看书签","bookmark",()=>this.Push(Screens.Marks(book,Choose))));
@@ -581,7 +582,7 @@ partial class Reader : UITableViewController
             if(!active || task.IsCancellationRequested || loading!=task) return;
             SelectPosition(c,n,true);
             AudioPlayer.Shared.SelectLocation(book,chapter,row);
-            Db.RecordHistory(book,chapter,row);
+            Db.RecordHistory(book,chapter,row,openedAt);
             SyncChapterButtons();
             // Keep VoiceOver focus on toolbar Next/Previous buttons when triggered from toolbar.
             Reveal(focusContent,alignTop:true);

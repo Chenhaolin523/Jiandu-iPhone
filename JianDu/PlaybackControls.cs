@@ -182,7 +182,7 @@ partial class Reader
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
             AudioPlayer.Shared.SyncPosition(book,chapter,row,offset);
-            Db.RecordHistory(book,chapter,row);
+            Db.RecordHistory(book,chapter,row,openedAt);
             Reveal(false);
             Haptic();
             string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);

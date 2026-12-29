@@ -164,7 +164,7 @@ partial class Reader
                 new NSString($"{book.Chapters[path.Section].Title}，正在加载"));
             return true;
         }
-        if(!IsPlayingThisBook) { SelectPosition(path.Section,path.Row); State.Db.RecordHistory(book,chapter,row); }
+        if(!IsPlayingThisBook) { SelectPosition(path.Section,path.Row); State.Db.RecordHistory(book,chapter,row,openedAt); }
         UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
             new NSString($"{book.Chapters[path.Section].Title}，第 {path.Row+1} 段"));
         return true;

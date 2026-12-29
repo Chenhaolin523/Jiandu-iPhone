@@ -6,16 +6,12 @@ namespace ReadBox;
 
 public record Position(int Chapter, int Row, long Modified);
 public record Mark(int Chapter, int Row, string Label);
-public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source, long Opened = 0)
+public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source, long LastOpened = 0)
 {
-    public long LastOpened => Opened > 0 ? Opened : At.Modified;
     public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
         Author.Contains(query,StringComparison.OrdinalIgnoreCase);
 }
-public record HistoryItem(string Id, string Title, string Author, string Source, string Url, string Intro, int Count, Position At, long Seconds, long Opened = 0)
-{
-    public long LastOpened => Opened > 0 ? Opened : At.Modified;
-}
+public record HistoryItem(string Id, string Title, string Author, string Source, string Url, string Intro, int Count, Position At, long Seconds, long LastOpened = 0);
 public record Progress(string Id, Position At, Mark[] Marks);
 public record Snapshot(int Version, Progress[] Books);
 [JsonSerializable(typeof(Book))]
@@ -35,7 +31,7 @@ public sealed class Library : IDisposable
         Run("""
         CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,title TEXT,author TEXT,grp TEXT DEFAULT '',
           count INTEGER,chapter INTEGER DEFAULT 0,rownum INTEGER DEFAULT 0,modified INTEGER DEFAULT 0,
-          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER DEFAULT 0);
+          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
@@ -46,14 +42,16 @@ public sealed class Library : IDisposable
         CREATE TABLE IF NOT EXISTS search_history(scope TEXT NOT NULL,term TEXT NOT NULL,modified INTEGER NOT NULL,
           PRIMARY KEY(scope,term));
         """);
-        EnsureColumn("books","opened","INTEGER NOT NULL DEFAULT 0");
-        EnsureColumn("history","opened","INTEGER NOT NULL DEFAULT 0");
-    }
-    void EnsureColumn(string table,string column,string definition)
-    {
-        var cols=Rows($"PRAGMA table_info({table})",r=>r.GetString(1));
-        if(!cols.Contains(column,StringComparer.OrdinalIgnoreCase))
-            Run($"ALTER TABLE {table} ADD COLUMN {column} {definition}");
+        // Freeze the old progress timestamp once. Later sync and playback must not look like opens.
+        bool MissingOpened(string table)=>!Rows($"PRAGMA table_info({table})",r=>r.GetString(1))
+            .Contains("opened",StringComparer.OrdinalIgnoreCase);
+        if(MissingOpened("books") || MissingOpened("history")) Atomic(()=>{
+            foreach(string table in new[]{"books","history"}) {
+                if(!MissingOpened(table)) continue;
+                Run($"ALTER TABLE {table} ADD COLUMN opened INTEGER NOT NULL DEFAULT 0");
+                Run($"UPDATE {table} SET opened=modified WHERE modified>0");
+            }
+        });
     }
 
     SqliteCommand Command(string sql, params object?[] args)
@@ -147,7 +145,8 @@ public sealed class Library : IDisposable
         }
         Run("DELETE FROM chapter_text WHERE id=@p0 AND idx>=@p1",book.Id,index.Length);
         Run("""
-            INSERT INTO books(id,title,author,count,cover,source,body) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)
+            INSERT INTO books(id,title,author,count,cover,source,body,opened)
+            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,COALESCE((SELECT opened FROM history WHERE id=@p0),0))
             ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,count=excluded.count,
             cover=coalesce(excluded.cover,books.cover),source=excluded.source,body=excluded.body
             """,book.Id,book.Title,book.Author,book.Chapters.Length,book.Cover,book.Source,data);
@@ -196,28 +195,31 @@ public sealed class Library : IDisposable
     public void MarkOpened(string id,long? timestampMs=null)
     {
         long now=timestampMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        Run("UPDATE books SET opened=@p1 WHERE id=@p0",id,now);
-        Run("UPDATE history SET opened=@p1 WHERE id=@p0",id,now);
+        Atomic(()=>{
+            Run("UPDATE books SET opened=@p1 WHERE id=@p0",id,now);
+            Run("UPDATE history SET opened=@p1 WHERE id=@p0",id,now);
+        });
     }
-    public void RecordHistory(Book book,int chapter,int row)
+    public void RecordHistory(Book book,int chapter,int row,long openedAt=0)
     {
         if(string.IsNullOrWhiteSpace(book.Source) || string.IsNullOrWhiteSpace(book.Url)) return;
         long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        long currentSeconds=Rows("SELECT seconds FROM books WHERE id=@p0",r=>r.GetInt64(0),book.Id).SingleOrDefault();
-        long currentOpened=Rows("SELECT opened FROM books WHERE id=@p0",r=>r.IsDBNull(0)?0:r.GetInt64(0),book.Id).SingleOrDefault();
-        long openedStamp=currentOpened>0?currentOpened:now;
+        var saved=Rows("SELECT seconds,opened FROM books WHERE id=@p0",
+            r=>(Seconds:r.GetInt64(0),Opened:r.GetInt64(1)),book.Id).SingleOrDefault();
+        // A preview can be read before there is a shelf entry. Only MarkOpened changes an existing timestamp.
+        long openedStamp=saved.Opened>0?saved.Opened:(openedAt>0?openedAt:now);
         Run("""
             INSERT INTO history(id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened)
             VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11)
             ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,source=excluded.source,
             url=excluded.url,intro=excluded.intro,count=excluded.count,chapter=excluded.chapter,
             rownum=excluded.rownum,modified=excluded.modified,seconds=max(history.seconds,excluded.seconds),
-            opened=max(history.opened,excluded.opened)
+            opened=CASE WHEN history.opened>0 THEN history.opened ELSE excluded.opened END
             """,book.Id,book.Title,book.Author,book.Source,book.Url,book.Intro,book.Chapters.Length,
-            Math.Max(0,chapter),Math.Max(0,row),now,currentSeconds,openedStamp);
+            Math.Max(0,chapter),Math.Max(0,row),now,saved.Seconds,openedStamp);
     }
     public List<HistoryItem> History() => Rows(
-        "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened FROM history ORDER BY COALESCE(NULLIF(opened,0),modified) DESC,title",
+        "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened FROM history ORDER BY opened DESC,title,id",
         r=>new HistoryItem(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
             r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10),r.IsDBNull(11)?0:r.GetInt64(11)));
     public void RestoreHistory(Book book,HistoryItem item) => Atomic(()=> {
@@ -226,8 +228,12 @@ public sealed class Library : IDisposable
         if(Rows("SELECT id FROM books WHERE id=@p0",r=>r.GetString(0),book.Id).Count!=0)
             throw new InvalidOperationException("此书已在书架中，请直接打开。");
         SaveCore(book);
-        Set(book.Id,new(Math.Clamp(item.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,item.At.Row),item.At.Modified));
-        Run("UPDATE books SET seconds=@p1,opened=@p2 WHERE id=@p0",book.Id,item.Seconds,item.LastOpened);
+        // Audio may have advanced while the updated table of contents was downloading.
+        var latest=Rows("SELECT chapter,rownum,modified,seconds,opened FROM history WHERE id=@p0",
+            r=>item with {At=new(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),Seconds=r.GetInt64(3),LastOpened=r.GetInt64(4)},
+            book.Id).SingleOrDefault() ?? throw new InvalidOperationException("此阅读记录已删除。");
+        Set(book.Id,new(Math.Clamp(latest.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,latest.At.Row),latest.At.Modified));
+        Run("UPDATE books SET seconds=@p1,opened=@p2 WHERE id=@p0",book.Id,latest.Seconds,latest.LastOpened);
     });
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
     public List<string> SearchHistory(string scope,int limit=50) => Rows(
@@ -309,7 +315,7 @@ public sealed class Library : IDisposable
                 SaveCore(item.Book);
                 Group(id,item.Group);
                 Set(id,item.At);
-                Count(id,item.Seconds);
+                Run("UPDATE books SET opened=@p1,seconds=@p2 WHERE id=@p0",id,item.Opened??item.At.Modified,item.Seconds);
                 foreach(var mark in item.Marks) Add(id,mark);
                 added++;
             }

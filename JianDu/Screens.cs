@@ -219,20 +219,31 @@ static class Screens
             .Select(e=>(Opened:e.LastOpened,Entry:(Entry?)e,Removed:(HistoryItem?)null));
         var removedItems=Db.History().Where(h=>!shelfMap.ContainsKey(h.Id))
             .Select(h=>(Opened:h.LastOpened,Entry:(Entry?)null,Removed:(HistoryItem?)h));
-        var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Opened).ToArray();
+        var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Opened)
+            .ThenBy(x=>x.Entry?.Id??x.Removed?.Id,StringComparer.Ordinal).ToArray();
         if(merged.Length==0) {
             q.Add("暂无阅读历史");
             return;
         }
+        using var formatter=new NSDateFormatter {
+            Locale=NSLocale.AutoUpdatingCurrentLocale,
+            TimeZone=NSTimeZone.LocalTimeZone,
+            DateStyle=NSDateFormatterStyle.Short,
+            TimeStyle=NSDateFormatterStyle.Short
+        };
+        string OpenedTime(long ms) {
+            using var date=NSDate.FromTimeIntervalSince1970(ms/1000.0);
+            return formatter.ToString(date);
+        }
         foreach(var item in merged) {
             if(item.Entry is {} entry) {
                 q.Add(entry.Title,()=>OpenDetail(q,entry.Id),
-                    UI.FormatSystemTime(entry.LastOpened),
+                    OpenedTime(entry.LastOpened),
                     entry.Cover,bookKey:entry.Id);
             } else if(item.Removed is {} removed) {
                 var h=removed;
-                string time=h.LastOpened>0?UI.FormatSystemTime(h.LastOpened)+" · ":"";
-                string detail=$"{time}第 {h.At.Chapter+1} 章，已从书架移除 · 轻点恢复";
+                string time=h.LastOpened>0?OpenedTime(h.LastOpened)+" · ":"";
+                string detail=$"{time}第 {h.At.Chapter+1} 章 · 已从书架移除 · 轻点恢复";
                 void RestoreBook()=>q.Work($"正在恢复《{h.Title}》",async ct=>{
                     var src=Db.Sources().FirstOrDefault(s=>s.Url==h.Source);
                     if(src==null) {
@@ -245,9 +256,9 @@ static class Screens
                         db.RestoreHistory(loaded,h);
                         return true;
                     },ct);
+                    if(q.NavigationController?.TopViewController!=q) return;
                     UI.SuccessHaptic();
-                    q.Refresh();
-                    UI.Say($"已将《{loaded.Title}》恢复到书架");
+                    q.RefreshRestoredBook(loaded.Id,loaded.Title);
                 });
                 var options=new Page.Option[] {
                     new("恢复到书架",RestoreBook),
@@ -261,7 +272,7 @@ static class Screens
                 q.Add(h.Title,RestoreBook,detail,options:options,symbol:"arrow.counterclockwise.circle");
             }
         }
-    });
+    },showsLocalTime:true);
     public static Page Settings()=>new("设置",p=>{
         p.Add("阅读与听书",()=>p.Push(Preferences()),symbol:"textformat.size");
         p.Add("书源管理",()=>p.Push(Sources()),symbol:"globe");

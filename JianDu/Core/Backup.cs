@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace ReadBox;
 
-public record SavedBook(Book Book, string Group, Position At, long Seconds, Mark[] Marks);
+public record SavedBook(Book Book, string Group, Position At, long Seconds, Mark[] Marks, long? Opened=null);
 
 [JsonSerializable(typeof(SavedBook))]
 internal partial class BackupJson : JsonSerializerContext { }
@@ -20,7 +20,7 @@ public static class Backup
         long remaining=TotalLimit;
         foreach(var entry in db.Shelf()) {
             var book=db.Open(entry.Id) with {Cover=entry.Cover};
-            var item=new SavedBook(book,entry.Group,entry.At,entry.Seconds,db.Marks(entry.Id).ToArray());
+            var item=new SavedBook(book,entry.Group,entry.At,entry.Seconds,db.Marks(entry.Id).ToArray(),entry.LastOpened);
             var data=JsonSerializer.SerializeToUtf8Bytes(item,BackupJson.Default.SavedBook);
             if (data.Length>BookLimit || (remaining-=data.Length)<0 || count>=2000)
                 throw new InvalidDataException("书架超出本版可恢复的备份容量。");
@@ -49,7 +49,7 @@ public static class Backup
                book.Chapters.Length==0 || book.Chapters.Any(c=>string.IsNullOrWhiteSpace(c.Title) ||
                     c.Paragraphs.Any(string.IsNullOrWhiteSpace) || (c.Paragraphs.Length==0 && book.Source=="")) ||
                book.Cover?.Length>1024*1024 || book.Source==null || book.Url==null || book.Author==null ||
-               data.Group==null || data.Seconds<0 || data.At.Chapter>=book.Chapters.Length)
+               data.Group==null || data.Opened is <0 or >253402300799999L || data.Seconds<0 || data.At.Chapter>=book.Chapters.Length)
                 throw new InvalidDataException("书籍或进度无效。");
             Dav.Merge(new(1,[]),new(1,[new(book.Id,data.At,data.Marks)]));
             result.Add(data);

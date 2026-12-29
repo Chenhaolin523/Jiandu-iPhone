@@ -15,19 +15,6 @@ static class UI
     }
     public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
     public static bool Large => BodyFont.PointSize >= 26;
-    // Formats a Unix millisecond timestamp using iOS system locale, time zone, and 12h/24h preference.
-    public static string FormatSystemTime(long unixMs)
-    {
-        NSTimeZone.ResetSystemTimeZone();
-        using var formatter=new NSDateFormatter {
-            Locale=NSLocale.AutoUpdatingCurrentLocale,
-            TimeZone=NSTimeZone.LocalTimeZone,
-            DateStyle=NSDateFormatterStyle.Short,
-            TimeStyle=NSDateFormatterStyle.Short
-        };
-        using var date=NSDate.FromTimeIntervalSince1970(unixMs/1000.0);
-        return formatter.ToString(date);
-    }
     public static void Layout(UITableView table)
     {
         table.RowHeight=UITableView.AutomaticDimension;
@@ -437,13 +424,15 @@ class Page : UITableViewController
     readonly List<Section> sections=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
-    NSObject? fontObserver,localeObserver,timeObserver;
+    NSObject? fontObserver,localeObserver,timeObserver,activeObserver;
+    readonly bool showsLocalTime;
     (string Name,string? Detail,int Section,int Row)? returnTarget;
     (int Section,int Row)? initialTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
     public bool HasRows => sections.Any(s=>s.Items.Count>0);
-    public Page(string title,Action<Page> contents) : base(UITableViewStyle.InsetGrouped)
+    public Page(string title,Action<Page> contents,bool showsLocalTime=false) : base(UITableViewStyle.InsetGrouped)
     {
+        this.showsLocalTime=showsLocalTime;
         Title=title;
         build=contents;
         // Let UIKit use each screen's own Title for the child page's back button (e.g. "书架，返回按钮", "设置，返回按钮").
@@ -490,10 +479,14 @@ class Page : UITableViewController
             if(first!=null && first.Section<sections.Count && first.Row<sections[first.Section].Items.Count)
                 TableView.ScrollToRow(first,UITableViewScrollPosition.Top,false);
         });
-        localeObserver?.Dispose();
-        localeObserver=NSLocale.Notifications.ObserveCurrentLocaleDidChange((_,_)=>BeginInvokeOnMainThread(Refresh));
-        timeObserver?.Dispose();
-        timeObserver=UIApplication.Notifications.ObserveSignificantTimeChange((_,_)=>BeginInvokeOnMainThread(Refresh));
+        if(showsLocalTime) {
+            void UpdateTimes()=>BeginInvokeOnMainThread(()=>{
+                if(ViewIfLoaded?.Window!=null && NavigationController?.TopViewController==this) Refresh();
+            });
+            localeObserver??=NSLocale.Notifications.ObserveCurrentLocaleDidChange((_,_)=>UpdateTimes());
+            timeObserver??=UIApplication.Notifications.ObserveSignificantTimeChange((_,_)=>UpdateTimes());
+            activeObserver??=UIApplication.Notifications.ObserveWillEnterForeground((_,_)=>UpdateTimes());
+        }
         Refresh();
     }
     public override void ViewDidAppear(bool animated)
@@ -533,6 +526,7 @@ class Page : UITableViewController
         fontObserver?.Dispose();fontObserver=null;
         localeObserver?.Dispose();localeObserver=null;
         timeObserver?.Dispose();timeObserver=null;
+        activeObserver?.Dispose();activeObserver=null;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
     public void Refresh()
@@ -541,6 +535,24 @@ class Page : UITableViewController
         try { build(this); } catch (Exception ex) { Add("无法载入",null,ex.Message); }
         if (sections.Count==0) Add("暂无内容");
         TableView.ReloadData();
+    }
+    public void RefreshRestoredBook(string id,string title)
+    {
+        Refresh();
+        // Let Work finish removing its temporary navigation controls before restoring focus.
+        BeginInvokeOnMainThread(()=>{
+            if(ViewIfLoaded?.Window==null || NavigationController?.TopViewController!=this) return;
+            if(UIAccessibility.IsVoiceOverRunning && sections.Count>0) {
+                int row=sections[0].Items.FindIndex(item=>item.BookKey==id);
+                if(row>=0) {
+                    var path=NSIndexPath.FromRowSection(row,0);
+                    TableView.LayoutIfNeeded();
+                    if(TableView.CellAt(path) is {} cell)
+                        UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,cell);
+                }
+            }
+            UI.Say($"已将《{title}》恢复到书架",queue:true);
+        });
     }
     public void Back() => NavigationController?.PopViewController(UI.Animate);
     public override nint NumberOfSections(UITableView table) => sections.Count;
