@@ -4,6 +4,15 @@ using UniformTypeIdentifiers;
 
 static class UI
 {
+    // The exit must remain reachable after dismissing the keyboard or scrolling the results.
+    public static void ConfigureSearch(UINavigationItem item,UISearchBar bar,Action cancel)
+    {
+        item.HidesBackButton=true;
+        item.BackButtonTitle="搜索";
+        item.LargeTitleDisplayMode=UINavigationItemLargeTitleDisplayMode.Never;
+        item.TitleView=bar;
+        item.RightBarButtonItem=new UIBarButtonItem(UIBarButtonSystemItem.Cancel,(_,_)=>cancel());
+    }
     public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
     public static bool Large => BodyFont.PointSize >= 26;
     public static void Layout(UITableView table)

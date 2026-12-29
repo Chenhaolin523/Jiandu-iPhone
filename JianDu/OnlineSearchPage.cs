@@ -36,9 +36,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         : base(UITableViewStyle.InsetGrouped)
     {
         Title=title;
-        // Opening a book from search reads "搜索，返回按钮"; hide redundant left back button while search bar Cancel is present.
-        NavigationItem.BackButtonTitle=category==null?"搜索":title;
-        if(category==null) NavigationItem.HidesBackButton=true;
+        if(category!=null) NavigationItem.BackButtonTitle=title;
         this.sources=sources;
         this.previous=previous;
         this.categoryUrl=category;
@@ -51,12 +49,11 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                 Text=initialTerm,
                 ReturnKeyType=UIReturnKeyType.Search,
                 EnablesReturnKeyAutomatically=true,
-                ShowsCancelButton=true,
                 SearchBarStyle=UISearchBarStyle.Minimal,
                 Delegate=this
             };
             searchBar.AccessibilityIdentifier="discover.searchbar";
-            searchBar.SizeToFit();
+            UI.ConfigureSearch(NavigationItem,searchBar,()=>CancelButtonClicked(searchBar));
         }
         runOnAppear=runImmediately;
     }
@@ -64,7 +61,6 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        if(searchBar!=null) TableView.TableHeaderView=searchBar;
         UI.Layout(TableView);
         Rebuild();
     }

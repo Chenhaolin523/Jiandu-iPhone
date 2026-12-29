@@ -47,8 +47,10 @@ sealed class AudioPlayer
     public bool Paused => paused;
     public bool IsPlaying => speaking && !paused;
     public bool HasBook => CurrentBook!=null;
-    public bool HasActiveSession => ownsSession && speaking && CurrentBook!=null;
-    public bool CanNextChapter => CurrentBook!=null && Chapter+1<CurrentBook.Chapters.Length;
+    public bool HasActiveSession => ownsSession && speaking && !interrupted && CurrentBook!=null;
+    int? pendingChapter;
+    public int ChapterTarget => pendingChapter ?? Chapter;
+    public bool CanNextChapter => CurrentBook!=null && ChapterTarget+1<CurrentBook.Chapters.Length;
     public bool IsBusy => loading!=null;
     public bool Interrupted => interrupted;
     public double EstimatedRate => measuredRate>0?measuredRate:5.5*Screens.Rate/.5;
@@ -161,6 +163,7 @@ sealed class AudioPlayer
                 // Another app took ownership of the system audio channel; release ours immediately.
                 Stop();
             }
+            if(paused) NotifyState();
         }
     }
     bool Activate()
@@ -254,7 +257,7 @@ sealed class AudioPlayer
     {
         if(!IsBook(book.Id)) return;
         bool play=IsPlaying;
-        if(loading!=null) { var request=loading; loading=null; request.Cancel(); }
+        if(loading!=null) { var request=loading; loading=null; pendingChapter=null; request.Cancel(); }
         if(play) { needsRestart=true; ResetSynth(); }
         CurrentBook=book;
         Chapter=chapter;
@@ -491,11 +494,14 @@ sealed class AudioPlayer
         if(wasPlaying) { CancelIdleRelease(); needsRestart=true; ResetSynth(); }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
+        pendingChapter=targetChapter;
+        NotifyState();
         try {
             await Screens.EnsureChapter(book,targetChapter,task.Token);
             task.Token.ThrowIfCancellationRequested();
             if(loading!=task || CurrentBook!=book) return;
             if(wasPlaying && Expired()) return;
+            pendingChapter=null;
             Chapter=targetChapter;
             Row=0;
             Offset=0;
@@ -515,13 +521,19 @@ sealed class AudioPlayer
             if(loading!=task || CurrentBook!=book) return;
             if(wasPlaying) Stop();
             NoticeRequested?.Invoke("未能切换章节",task.IsCancellationRequested?"请求已取消或超时，请重试。":ex.Message);
-        } finally { if(loading==task) loading=null; }
+        } finally {
+            if(loading==task) {
+                loading=null;
+                pendingChapter=null;
+                NotifyState();
+            }
+        }
     }
     public void NextChapter()
     {
         if(!CanNextChapter) return;
         UI.Haptic();
-        JumpChapter(Chapter+1,listening:IsPlaying);
+        JumpChapter(ChapterTarget+1,listening:IsPlaying);
     }
     public async void Seek(bool forward)
     {
@@ -596,7 +608,7 @@ sealed class AudioPlayer
     {
         CancelIdleRelease();
         sleep?.Invalidate();sleep?.Dispose();sleep=null;deadline=0;
-        if(loading is {} request) { loading=null; request.Cancel(); }
+        if(loading is {} request) { loading=null; pendingChapter=null; request.Cancel(); }
         RecordListenTime();
         speaking=false;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;
         ResetSynth();

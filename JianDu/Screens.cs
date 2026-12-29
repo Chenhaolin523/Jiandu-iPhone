@@ -189,6 +189,10 @@ static class Screens
     }
     public static Page Contents(Book b,Action<Page,int,int> choose,int currentChapter=-1)
     {
+        if(AudioPlayer.Shared.IsBook(b.Id) && AudioPlayer.Shared.Speaking)
+            currentChapter=AudioPlayer.Shared.Chapter;
+        else if(currentChapter<0)
+            currentChapter=Db.Shelf().FirstOrDefault(e=>e.Id==b.Id)?.At.Chapter??-1;
         var page=new Page("目录",p=>{
             for(int i=0;i<b.Chapters.Length;i++){
                 int c=i;

@@ -11,6 +11,8 @@ partial class Reader : UITableViewController
     readonly List<NSObject> observers=[];
     readonly HashSet<(int Chapter,int Row)> marked=[];
     CancellationTokenSource? loading;
+    int? requestedChapter;
+    int StepOrigin=>requestedChapter ?? (speaking ? AudioPlayer.Shared.ChapterTarget : chapter);
     NSTimer? focusCommit;
     int chapter,row;
     long started;
@@ -68,8 +70,7 @@ partial class Reader : UITableViewController
         previous=Tool("backward.end","上一章",()=>StepChapter(-1));
         next=Tool("forward.end","下一章",()=>StepChapter(1));
         // Standard expandable pull-up toolbar button (UIMenu pops up from the bottom-right control).
-        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,UIBarButtonItemStyle.Plain,null) {
-            Menu=BuildMoreMenu(),
+        more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
             AccessibilityLabel="更多",
             Width=44,
             AccessibilityHint="展开章节导航、书签、阅读和听书设置",
@@ -81,14 +82,13 @@ partial class Reader : UITableViewController
     }
     void SyncChapterButtons()
     {
-        int current=IsPlayingThisBook?AudioPlayer.Shared.Chapter:chapter;
+        int current=StepOrigin;
         previous.Enabled=current>0;
         next.Enabled=current+1<book.Chapters.Length;
     }
     void StepChapter(int delta)
     {
-        int baseChapter=IsPlayingThisBook?AudioPlayer.Shared.Chapter:chapter;
-        Change(baseChapter+delta,0,focusContent:false);
+        Change(StepOrigin+delta,0,focusContent:false);
     }
     void Choose(Page p,int c,int r)
     {
@@ -209,6 +209,7 @@ partial class Reader : UITableViewController
                 // Focus alone must not write history or change a paused audio session.
                 if(!speaking && ready.Contains(targetChapter) && (chapter!=targetChapter || row!=targetRow)) {
                     chapter=targetChapter;
+                    SyncChapterButtons();
                     row=targetRow;
                     commitReadingPosition=true;
                     offset=0;
@@ -375,8 +376,8 @@ partial class Reader : UITableViewController
             if(destructive) act.Attributes=UIMenuElementAttributes.Destructive;
             return act;
         }
-        if(chapter>0) items.Add(Item("上一章","backward.end",()=>StepChapter(-1)));
-        if(chapter+1<book.Chapters.Length) items.Add(Item("下一章","forward.end",()=>StepChapter(1)));
+        if(StepOrigin>0) items.Add(Item("上一章","backward.end",()=>StepChapter(-1)));
+        if(StepOrigin+1<book.Chapters.Length) items.Add(Item("下一章","forward.end",()=>StepChapter(1)));
         items.Add(Item("跳到指定段落","number",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
             if(!int.TryParse(text,out int target) || target<1 || target>Lines.Length) {
                 this.Notice("段落编号超出范围",$"可输入 1 到 {Lines.Length}"); return;
@@ -402,14 +403,21 @@ partial class Reader : UITableViewController
             UI.Say(c<0?"已是第一章":"已是最后一章");
             return;
         }
+        if(loading is {} prevLoad) {
+            loading=null;
+            requestedChapter=null;
+            NavigationItem.Prompt=null;
+            prevLoad.Cancel();
+        }
         if(IsPlayingThisBook || listening) {
             AudioPlayer.Shared.JumpChapter(c,listening:true);
             SyncChapterButtons();
             return;
         }
-        if(loading is {} prevLoad) { loading=null; prevLoad.Cancel(); }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
+        requestedChapter=c;
+        SyncChapterButtons();
         try {
             if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
             await LoadSection(c,task.Token);
@@ -424,10 +432,18 @@ partial class Reader : UITableViewController
                 UI.Haptic();
                 UI.Say(book.Chapters[chapter].Title);
             }
-        } catch(OperationCanceledException) {}
-        catch(Exception ex) {
+        } catch(OperationCanceledException) {
+            if(active && loading==task) UI.Say("加载章节超时，请重试");
+        } catch(Exception ex) {
             if(active && loading==task) this.Notice("未能切换章节",ex.Message);
-        } finally { if(loading==task) { loading=null; NavigationItem.Prompt=null; } }
+        } finally {
+            if(loading==task) {
+                loading=null;
+                requestedChapter=null;
+                NavigationItem.Prompt=null;
+                SyncChapterButtons();
+            }
+        }
     }
     public override UIKeyCommand[] KeyCommands => [
         UIKeyCommand.Create(new NSString("b"),UIKeyModifierFlags.Command,new ObjCRuntime.Selector("readBoxBookmark:")),

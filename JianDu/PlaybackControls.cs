@@ -165,10 +165,11 @@ partial class Reader
                 if(active && !IsPlayingThisBook && new Cursor(chapter,row,offset)==position) UI.Say(spoken);
             });
         } catch(Exception ex) {
+            if(loading!=task) return;
             if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);
             else if(active) BeginInvokeOnMainThread(()=>UI.Say("跳转已超时"));
         } finally {
-            loading=null;
+            if(loading==task) loading=null;
         }
     }
 }

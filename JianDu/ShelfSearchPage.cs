@@ -16,25 +16,21 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     public ShelfSearchPage(Action shelfChanged) : base(UITableViewStyle.InsetGrouped)
     {
         Title="搜索书架";
-        NavigationItem.BackButtonTitle="搜索";
-        NavigationItem.HidesBackButton=true;
         onShelfChanged=shelfChanged;
         searchBar=new UISearchBar(new CGRect(0,0,320,56)) {
             Placeholder="输入书名或作者搜索书架",
             ReturnKeyType=UIReturnKeyType.Search,
             EnablesReturnKeyAutomatically=false,
-            ShowsCancelButton=true,
             SearchBarStyle=UISearchBarStyle.Minimal,
             Delegate=this
         };
         searchBar.AccessibilityIdentifier="shelf.searchbar";
-        searchBar.SizeToFit();
+        UI.ConfigureSearch(NavigationItem,searchBar,()=>CancelButtonClicked(searchBar));
     }
 
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        TableView.TableHeaderView=searchBar;
         UI.Layout(TableView);
         matches=Db.Shelf().ToArray();
     }

@@ -40,6 +40,7 @@ partial class Reader
     void OnAudioStateChanged()=>BeginInvokeOnMainThread(()=>{
         if(!active) return;
         SyncPlayButton();
+        SyncChapterButtons();
     });
     void OnAudioPositionChanged(Book activeBook,int c,int r,int off)=>BeginInvokeOnMainThread(()=>{
         if(!active || activeBook.Id!=book.Id) return;
