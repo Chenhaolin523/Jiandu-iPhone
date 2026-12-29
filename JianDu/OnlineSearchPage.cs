@@ -379,10 +379,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     void RemoveResultFromShelf(string bookId,string title)
     {
         if(searching) activeTask?.Cancel();
-        this.Ask($"移除《{title}》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
-            Screens.RemoveBook(bookId);
-            Rebuild();
-        },destructive:true);
+        Screens.ConfirmRemoveBook(this,bookId,title,Rebuild);
     }
 
     public override nint NumberOfSections(UITableView table)=>sections.Count;

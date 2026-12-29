@@ -238,11 +238,10 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             new UIAccessibilityCustomAction("目录",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"目录");return true;})),
             new UIAccessibilityCustomAction("书签",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"书签");return true;})),
             new UIAccessibilityCustomAction("从书架移除",(UIAccessibilityCustomActionHandler)(_=>{
-                this.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
-                    Screens.RemoveBook(e.Id);
+                Screens.ConfirmRemoveBook(this,e.Id,e.Title,()=>{
                     onShelfChanged();
                     ReloadMatches();
-                },true);
+                });
                 return true;
             }))
         ];

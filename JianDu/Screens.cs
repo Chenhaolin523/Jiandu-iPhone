@@ -87,6 +87,13 @@ static class Screens
         UI.SuccessHaptic();
         UI.Say("已移除");
     }
+    internal static void ConfirmRemoveBook(UIViewController owner,string id,string title,Action afterRemove)
+    {
+        owner.Ask($"移除《{title}》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
+            RemoveBook(id);
+            afterRemove();
+        },destructive:true);
+    }
     public static Page Shelf()
     {
         string group="";
@@ -131,9 +138,7 @@ static class Screens
                     new("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{Db.Group(e.Id,g);p.Refresh();}))
                 };
                 if(e.Source!="") options.Add(new("切换书源",()=>SearchBox(p,e.Title,e)));
-                options.Add(new("从书架移除",()=>p.Ask("移除《"+e.Title+"》？","将删除本机正文、进度和书签，原文件不受影响。","移除",()=>{
-                    RemoveBook(e.Id);p.Refresh();
-                },true),true));
+                options.Add(new("从书架移除",()=>ConfirmRemoveBook(p,e.Id,e.Title,p.Refresh),true));
                 p.Add(e.Title,()=>Open("阅读"),desc+" · 已读 "+Duration(e.Seconds),e.Cover,options:options.ToArray(),bookKey:e.Id);
             }
         });
@@ -164,9 +169,7 @@ static class Screens
             p.Add("切换书源",()=>SearchBox(p,b.Title,e,excludeSourceUrl:b.Source),"查找其他版本，原书仍会保留",symbol:"arrow.triangle.2.circlepath");
         }
         p.Add("阅读时长",null,Duration(e.Seconds),symbol:"clock");
-        p.Add("从书架移除",()=>p.Ask("移除此书？","会删除此书在本机的正文、进度和书签，原文件不受影响。","移除",()=>{
-            RemoveBook(id);p.Back();
-        },true));
+        p.Add("从书架移除",()=>ConfirmRemoveBook(p,id,b.Title,p.Back));
     });
     internal static string Duration(long seconds) => $"{seconds/60} 分 {seconds%60} 秒";
     internal static void Read(Page p,Book book,int c,int r,bool explicitLocation=true) => p.Work("正在打开章节",async ct=> {
@@ -652,10 +655,7 @@ static class Screens
                     ct.ThrowIfCancellationRequested();
                     if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.At.Row));
                 }),readDetail,symbol:"book.fill");
-                p.Add("从书架移除",()=>p.Ask($"移除《{title}》？","会删除此书在本机的正文、进度和书签，原文件不受影响。","移除",()=>{
-                    RemoveBook(bookId);
-                    p.Refresh();
-                },true));
+                p.Add("从书架移除",()=>ConfirmRemoveBook(p,bookId,title,p.Refresh));
             } else if(loaded!=null) {
                 var book=loaded;
                 p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{
