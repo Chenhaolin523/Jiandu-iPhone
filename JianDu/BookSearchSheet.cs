@@ -13,7 +13,6 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     string query="";
     bool searching,hasSearched,autoFocused;
     CancellationTokenSource? activeTask;
-    nfloat lastWidth;
     UITapGestureRecognizer? outsideTap;
     string? failure;
 
@@ -40,11 +39,11 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         this.onSelect=onSelect;
         totalChapters=book.Chapters.Length;
         Title="全文搜索";
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("关闭",UIBarButtonItemStyle.Done,(_,_)=>Dismiss()) {
-            AccessibilityIdentifier="booksearch.close"
-        };
-        searchBar=new UISearchBar(new CGRect(0,0,320,56)) {
-            Placeholder="搜索全文（支持模糊匹配）",
+        string guide=book.Source==""
+            ? "支持完整词组、空格多词及模糊匹配"
+            : "搜索已下载的章节，支持多词及模糊匹配";
+        searchBar=new UISearchBar(new CGRect(0,0,320,44)) {
+            Placeholder=guide,
             ReturnKeyType=UIReturnKeyType.Search,
             EnablesReturnKeyAutomatically=true,
             SearchBarStyle=UISearchBarStyle.Minimal,
@@ -52,8 +51,13 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         };
         searchBar.AccessibilityLabel="搜索全文";
         searchBar.AccessibilityIdentifier="booksearch.bar";
+        searchBar.SearchTextField.AccessibilityLabel="搜索全文";
         searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
-        searchBar.SizeToFit();
+        NavigationItem.LargeTitleDisplayMode=UINavigationItemLargeTitleDisplayMode.Never;
+        NavigationItem.TitleView=searchBar;
+        NavigationItem.RightBarButtonItem=new UIBarButtonItem("关闭",UIBarButtonItemStyle.Done,(_,_)=>Dismiss()) {
+            AccessibilityIdentifier="booksearch.close"
+        };
     }
 
     void CancelSearch()
@@ -78,19 +82,11 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        TableView.TableHeaderView=searchBar;
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-    }
-
-    public override void ViewDidLayoutSubviews()
-    {
-        base.ViewDidLayoutSubviews();
-        if(TableView.Bounds.Width!=lastWidth && TableView.Bounds.Width>0) {
-            lastWidth=TableView.Bounds.Width;
-            searchBar.Frame=new CGRect(0,0,lastWidth,searchBar.SizeThatFits(new CGSize(lastWidth,56)).Height);
-            TableView.TableHeaderView=searchBar;
-        }
+        TableView.AccessibilityCustomRotors=[
+            UI.HeadingRotor(TableView,()=>1,s=>s==0 && !string.IsNullOrEmpty(HeaderText))
+        ];
     }
 
     public override void ViewDidAppear(bool animated)
@@ -119,6 +115,18 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             outsideTap=null;
         }
         base.ViewDidDisappear(animated);
+    }
+
+    [Export("searchBar:textDidChange:")]
+    public void TextChanged(UISearchBar bar,string searchText)
+    {
+        if(!searching && string.IsNullOrWhiteSpace(searchText) && (hasSearched || failure!=null)) {
+            hasSearched=false;
+            failure=null;
+            query="";
+            matches=[];
+            TableView.ReloadData();
+        }
     }
 
     [Export("searchBarSearchButtonClicked:")]
@@ -198,8 +206,12 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
     }
 
     public override nint NumberOfSections(UITableView table)=>1;
-    public override nint RowsInSection(UITableView table,nint section)=>
-        searching || !hasSearched || matches.Length==0 ? 1 : matches.Length;
+    public override nint RowsInSection(UITableView table,nint section)
+    {
+        if(failure!=null || searching) return 1;
+        if(!hasSearched) return 0;
+        return Math.Max(1,matches.Length);
+    }
     string? HeaderText {
         get {
             if(!hasSearched || failure!=null) return null;
@@ -217,7 +229,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         if(HeaderText is not {Length:>0} title) return null!;
         var header=table.DequeueReusableHeaderFooterView("header") as SectionHeaderView
             ?? new SectionHeaderView(new NSString("header"));
-        header.Configure(title,"booksearch.header");
+        header.Configure(title,"booksearch.header",(int)section);
         return header;
     }
 
@@ -226,15 +238,13 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         var cell=table.DequeueReusableCell("bookmatch") ?? new UITableViewCell(UITableViewCellStyle.Default,"bookmatch");
         cell.Accessory=UITableViewCellAccessory.None;
         cell.AccessibilityHint=null;
-        if(!hasSearched || failure!=null) {
-            string prompt=failure??"输入文字后点击右下角「搜索」";
-            string scope=book.Source==""?"支持完整词组、空格多词及模糊匹配":"搜索已下载的章节，支持多词及模糊匹配";
-            cell.ContentConfiguration=UI.Text(prompt,scope);
+        if(failure!=null) {
+            cell.ContentConfiguration=UI.Text(failure);
             cell.AccessoryView=null;
             cell.SelectionStyle=UITableViewCellSelectionStyle.None;
             cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel=prompt;
-            cell.AccessibilityValue=scope;
+            cell.AccessibilityLabel=failure;
+            cell.AccessibilityValue=null;
             cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
             return cell;
         }

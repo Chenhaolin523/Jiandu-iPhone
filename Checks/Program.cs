@@ -166,6 +166,18 @@ try {
     try { Backup.Read(epub); throw new Exception("unexpected archive"); }
     catch(InvalidDataException){ Check(true,"拒绝无关压缩包"); }
     await SourceChecks.Run(dir.FullName, Check);
+    db2.AddSearchHistory("shelf","三体");
+    db2.AddSearchHistory("shelf","岛上来信");
+    db2.AddSearchHistory("shelf","三体");
+    db2.AddSearchHistory("online","我不是戏神");
+    var shelfHist=db2.SearchHistory("shelf");
+    var onlineHist=db2.SearchHistory("online");
+    Check(shelfHist.SequenceEqual(["三体","岛上来信"]) && onlineHist.SequenceEqual(["我不是戏神"]),
+        "搜索历史按最新优先去重且书架与发现隔离");
+    db2.DeleteSearchHistory("shelf","三体");
+    Check(db2.SearchHistory("shelf").SequenceEqual(["岛上来信"]),"单条删除搜索历史");
+    db2.ClearSearchHistory("shelf");
+    Check(db2.SearchHistory("shelf").Count==0 && db2.SearchHistory("online").Count==1,"清空搜索历史仅影响当前范围");
     db2.Delete(e.Id);
     Check(db2.Shelf().Count==0 && db2.Marks(e.Id).Count==0,"删除书籍和关联书签");
     Console.WriteLine($"{passed} checks passed");

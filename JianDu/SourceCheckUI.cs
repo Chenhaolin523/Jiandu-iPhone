@@ -180,6 +180,13 @@ sealed class SourceCheckDetailPage : UITableViewController
     void ReloadAll() { RebuildGroups(); UpdateToolbar(); TableView.ReloadData(); }
     int IndexAt(NSIndexPath path)=>groups[path.Section].Indices[path.Row];
 
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        TableView.AccessibilityCustomRotors=[
+            UI.HeadingRotor(TableView,()=>groups.Count,s=>s>=0 && s<groups.Count)
+        ];
+    }
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
@@ -318,7 +325,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(groups.Count==0) return null!;
         var header=table.DequeueReusableHeaderFooterView("header") as SectionHeaderView
             ?? new SectionHeaderView(new NSString("header"));
-        header.Configure(groups[(int)section].Title,$"sourcecheck.header.{section}");
+        header.Configure(groups[(int)section].Title,$"sourcecheck.header.{section}",(int)section);
         return header;
     }
 

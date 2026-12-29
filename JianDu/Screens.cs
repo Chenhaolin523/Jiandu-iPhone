@@ -442,11 +442,9 @@ static class Screens
         int skipped=results.Count(x=>x.Status==SourceStatus.Disabled);
         string summary=$"共 {all.Count} 个书源：入口可访问 {reachable} 个，无效 {invalid.Length} 个，待复查 {review.Length} 个，停用跳过 {skipped} 个。";
         if(invalid.Length>0) {
-            summary+="\n仅检测入口响应和规则完整性。点按「清理无效源」将删除无效书源，并保留可访问、待复查和已停用的书源。";
-            summary+="\n\n"+string.Join("\n",invalid.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
+            summary+="\n仅检测入口响应和规则完整性。点按「清理无效源」将删除无效书源，并保留可访问、待复查和已停用的书源；如需逐条查看原因请打开「查看检查明细」。";
         } else if(review.Length>0) {
-            summary+="\n没有确认无效的书源。超时、限流或格式受限的书源列入待复查，请在检查明细中复查或选择删除。";
-            summary+="\n\n"+string.Join("\n",review.Take(4).Select(x=>$"{x.Source.Name}，{x.Reason}"));
+            summary+="\n没有确认无效的书源。超时、限流或格式受限的书源列入待复查，请打开「查看检查明细」逐条复查或处理。";
         } else {
             summary+="\n所有已启用书源均检测正常，无需清理。";
         }
@@ -559,9 +557,12 @@ static class Screens
         var sources=Db.Sources().Where(s=>s.Runnable).ToList();
         if (sources.Count==0) p.Add("暂无可用的文字书源，请在「设置 → 书源管理」中导入或查看原因。");
         foreach(var src in sources) {
+            bool hasSearch=src.Rule("searchUrl")!="";
+            var categories=src.Categories();
+            if(!hasSearch && categories.Length==0) continue;
             p.Header(src.Name);
-            if(src.Rule("searchUrl")!="") p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name,symbol:"magnifyingglass");
-            foreach(var option in src.Categories())
+            if(hasSearch) p.Add("在此书源搜索",()=>SearchBox(p,only:src),src.Name,symbol:"magnifyingglass");
+            foreach(var option in categories)
                 p.Add(option.Name,()=>p.Push(new OnlineSearchPage(option.Name,[src],"",option.Url,null,SearchScope.All,runImmediately:true)));
         }
     });
@@ -635,26 +636,34 @@ static class Screens
             }
             p.Add("来源",()=>SearchBox(p,title,previous,excludeSourceUrl:hit.Source.Url),
                 $"{hit.Source.Name} · 轻点在其他来源中搜索此书",symbol:"arrow.triangle.2.circlepath");
-            if(loaded!=null) {
+            string bookId=loaded?.Id ?? Book.Key(hit.Link);
+            var shelfEntry=Db.Shelf().FirstOrDefault(e=>e.Id==bookId);
+            if(shelfEntry is {} existing) {
+                bool hasProgress=existing.At.Modified>0;
+                string readTitle=hasProgress?"继续阅读":"开始阅读";
+                string readDetail=loaded!=null && existing.At.Chapter<loaded.Chapters.Length
+                    ? loaded.Chapters[existing.At.Chapter].Title
+                    : (hasProgress ? $"第 {existing.At.Chapter+1} 章" : "轻点开始阅读");
+                p.Add(readTitle,()=>p.Work("正在打开图书",async ct=>{
+                    var saved=await Storage(db=>db.Open(bookId,false),ct);
+                    var latest=Db.Shelf().FirstOrDefault(x=>x.Id==bookId) ?? existing;
+                    int c=Math.Clamp(latest.At.Chapter,0,saved.Chapters.Length-1);
+                    await EnsureChapter(saved,c,ct);
+                    ct.ThrowIfCancellationRequested();
+                    if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.At.Row));
+                }),readDetail,symbol:"book.fill");
+                p.Add("从书架移除",()=>p.Ask($"移除《{title}》？","会删除此书在本机的正文、进度和书签，原文件不受影响。","移除",()=>{
+                    RemoveBook(bookId);
+                    p.Refresh();
+                },true));
+            } else if(loaded!=null) {
                 var book=loaded;
-                bool inShelf=Db.Shelf().Any(e=>e.Id==book.Id);
-                if(inShelf) {
-                    p.Add("已在书架中 · 开始阅读",()=>p.Work("正在打开图书",async ct=>{
-                        var saved=await Storage(db=>db.Open(book.Id,false),ct);
-                        var entry=Db.Shelf().Single(x=>x.Id==book.Id);
-                        int c=Math.Clamp(entry.At.Chapter,0,saved.Chapters.Length-1);
-                        await EnsureChapter(saved,c,ct);
-                        ct.ThrowIfCancellationRequested();
-                        if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,entry.At.Row));
-                    }),"轻点直接开始阅读",symbol:"book.fill");
-                } else {
-                    p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{
-                        await SaveToShelf(book,previous,ct);
-                        UI.SuccessHaptic();
-                        p.Refresh();
-                        UI.Say($"已将《{book.Title}》加入书架");
-                    }),$"共 {book.Chapters.Length} 章，加入后可在书架阅读",symbol:"plus.circle.fill");
-                }
+                p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{
+                    await SaveToShelf(book,previous,ct);
+                    UI.SuccessHaptic();
+                    p.Refresh();
+                    UI.Say($"已将《{book.Title}》加入书架");
+                }),$"共 {book.Chapters.Length} 章，加入后可在书架阅读",symbol:"plus.circle.fill");
             }
         });
         detail.BeginInvokeOnMainThread(LoadNow);

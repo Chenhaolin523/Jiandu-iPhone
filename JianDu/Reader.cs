@@ -105,6 +105,13 @@ partial class Reader : UITableViewController
     }
     UIToolbarAppearance? savedToolbarStyle,savedToolbarEdge;
     BookTheme.Palette CurrentPalette => BookTheme.ForOption(Screens.Option("paper",4));
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        TableView.AccessibilityCustomRotors=[
+            UI.HeadingRotor(TableView,()=>book.Chapters.Length,s=>s>=0 && s<book.Chapters.Length)
+        ];
+    }
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
@@ -339,6 +346,8 @@ partial class Reader : UITableViewController
             IsAccessibilityElement=true;
             AccessibilityTraits=UIAccessibilityTrait.Header;
             AccessibilityIdentifier="reader.chapterTitle";
+            ContentView.IsAccessibilityElement=false;
+            ContentView.AccessibilityElementsHidden=true;
             ContentView.AddSubview(eyebrow);
             ContentView.AddSubview(label);
             ContentView.AddSubview(rule);
@@ -375,6 +384,20 @@ partial class Reader : UITableViewController
             AccessibilityTraits=UIAccessibilityTrait.Header;
             AccessibilityLabel=title;
             AccessibilityIdentifier="reader.chapterTitle";
+            ContentView.IsAccessibilityElement=false;
+            ContentView.AccessibilityElementsHidden=true;
+        }
+        public override void PrepareForReuse()
+        {
+            base.PrepareForReuse();
+            Tag=-1;
+            eyebrow.Text=null;
+            label.Text=null;
+            AccessibilityLabel=null;
+            IsAccessibilityElement=true;
+            AccessibilityTraits=UIAccessibilityTrait.Header;
+            ContentView.IsAccessibilityElement=false;
+            ContentView.AccessibilityElementsHidden=true;
         }
     }
     public override UIView GetViewForHeader(UITableView table,nint section)

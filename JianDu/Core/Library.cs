@@ -39,6 +39,8 @@ public sealed class Library : IDisposable
           source TEXT NOT NULL,url TEXT NOT NULL,intro TEXT NOT NULL DEFAULT '',count INTEGER NOT NULL DEFAULT 0,
           chapter INTEGER NOT NULL DEFAULT 0,rownum INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0,
           seconds INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS search_history(scope TEXT NOT NULL,term TEXT NOT NULL,modified INTEGER NOT NULL,
+          PRIMARY KEY(scope,term));
         """);
     }
 
@@ -203,6 +205,32 @@ public sealed class Library : IDisposable
         Run("UPDATE books SET seconds=@p1 WHERE id=@p0",book.Id,item.Seconds);
     });
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
+    public List<string> SearchHistory(string scope,int limit=30) => Rows(
+        "SELECT term FROM search_history WHERE scope=@p0 ORDER BY modified DESC,rowid DESC LIMIT @p1",
+        r=>r.GetString(0),scope,Math.Max(1,limit));
+    public void AddSearchHistory(string scope,string term)
+    {
+        string clean=term.Trim();
+        if(clean.Length==0) return;
+        Atomic(()=>{
+            long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long latest=Rows("SELECT COALESCE(MAX(modified),0) FROM search_history WHERE scope=@p0",r=>r.GetInt64(0),scope).SingleOrDefault();
+            long stamp=Math.Max(now,latest+1);
+            Run("""
+                INSERT INTO search_history(scope,term,modified) VALUES(@p0,@p1,@p2)
+                ON CONFLICT(scope,term) DO UPDATE SET modified=excluded.modified
+                """,scope,clean,stamp);
+            Run("""
+                DELETE FROM search_history WHERE scope=@p0 AND term NOT IN (
+                    SELECT term FROM search_history WHERE scope=@p0 ORDER BY modified DESC,rowid DESC LIMIT 50
+                )
+                """,scope);
+        });
+    }
+    public void DeleteSearchHistory(string scope,string term) =>
+        Run("DELETE FROM search_history WHERE scope=@p0 AND term=@p1",scope,term);
+    public void ClearSearchHistory(string scope) =>
+        Run("DELETE FROM search_history WHERE scope=@p0",scope);
     public void Add(string id,Mark m) => Run("INSERT OR IGNORE INTO marks VALUES(@p0,@p1,@p2,@p3)",id,m.Chapter,m.Row,m.Label);
     public void Remove(string id,Mark m) => Run("DELETE FROM marks WHERE id=@p0 AND chapter=@p1 AND rownum=@p2",id,m.Chapter,m.Row);
     public List<Mark> Marks(string id) => Rows("SELECT chapter,rownum,label FROM marks WHERE id=@p0 ORDER BY chapter,rownum",
