@@ -140,61 +140,6 @@ static class UI
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,inset,14,inset);
         return content;
     }
-    // UIKit retains the rotor. Keep the controller and its book out of the retained callback.
-    public static void InstallHeadingRotor<T>(T owner,Func<T,int,bool> hasHeading) where T:UITableViewController
-    {
-        var weak=new WeakReference<T>(owner);
-        var rotor=new UIAccessibilityCustomRotor(UIAccessibilityCustomSystemRotorType.Heading,predicate=>{
-            if(!weak.TryGetTarget(out var page) || page.ViewIfLoaded?.Window==null) return null!;
-            var table=page.TableView;
-            int total=(int)table.NumberOfSections();
-            if(total==0) return null!;
-            int step=predicate.SearchDirection==UIAccessibilityCustomRotorDirection.Next?1:-1;
-            int chosen=step>0?0:total-1;
-            var current=predicate.CurrentItem?.TargetElement as UIView;
-            if(current!=null && current.IsDescendantOfView(table)) {
-                for(UIView? view=current;view!=null && view!=table;view=view.Superview) {
-                    if(view is UITableViewHeaderFooterView header && header.Tag>=0 && header.Tag<total) {
-                        chosen=(int)header.Tag+step;
-                        break;
-                    }
-                    if(view is UITableViewCell cell && table.IndexPathForCell(cell) is {} path) {
-                        chosen=path.Section+(step>0?1:0);
-                        break;
-                    }
-                }
-            } else if(current?.Window!=null && current.Window==table.Window) {
-                var frame=current.ConvertRectToView(current.Bounds,table);
-                var midpoint=frame.Y+frame.Height/2;
-                if((step<0 && midpoint<table.Bounds.Y+table.AdjustedContentInset.Top) ||
-                   (step>0 && midpoint>table.Bounds.Y+table.Bounds.Height-table.AdjustedContentInset.Bottom))
-                    return null!;
-            }
-            while(chosen>=0 && chosen<total && !hasHeading(page,chosen)) chosen+=step;
-            if(chosen<0 || chosen>=total) return null!;
-
-            // Resolve estimated section heights before returning the actual, visible UIKit element.
-            var inset=table.AdjustedContentInset;
-            for(int i=0;i<3;i++) {
-                var h=table.GetHeaderView(chosen);
-                var rect=table.RectForHeaderInSection(chosen);
-                var y=rect.Y-table.ContentOffset.Y;
-                bool visible=y>=inset.Top-1 && y+rect.Height<=table.Bounds.Height-inset.Bottom+1;
-                if(h!=null && h.Tag==chosen && h.Window!=null && (visible || i==2)) {
-                    UIView element=h is SearchHistoryHeaderView history ? history.TitleElement : h;
-                    if(!element.IsAccessibilityElement || string.IsNullOrWhiteSpace(element.AccessibilityLabel)) return null!;
-                    return new UIAccessibilityCustomRotorItemResult(element,null);
-                }
-                if(i==2) break;
-                var limit=Math.Max(-inset.Top,table.ContentSize.Height-table.Bounds.Height+inset.Bottom);
-                var offset=Math.Clamp(rect.Y-inset.Top,-inset.Top,limit);
-                table.SetContentOffset(new CoreGraphics.CGPoint(table.ContentOffset.X,offset),false);
-                table.LayoutIfNeeded();
-            }
-            return null!;
-        });
-        owner.TableView.SetAccessibilityCustomRotors([rotor]);
-    }
 }
 
 sealed class SectionHeaderView : UITableViewHeaderFooterView
@@ -460,11 +405,6 @@ class Page : UITableViewController
         for(int s=0;s<sections.Count;s++) {
             if(sections[s].Items.Count>0) { UI.Focus(TableView,0,s); return; }
         }
-    }
-    public override void ViewDidLoad()
-    {
-        base.ViewDidLoad();
-        UI.InstallHeadingRotor(this,static (page,s)=>!string.IsNullOrEmpty(page.sections[s].Title));
     }
     public override void ViewWillAppear(bool animated)
     {

@@ -84,7 +84,6 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        UI.InstallHeadingRotor(this,static (page,s)=>!string.IsNullOrEmpty(page.HeaderText));
     }
 
     public override void ViewDidAppear(bool animated)

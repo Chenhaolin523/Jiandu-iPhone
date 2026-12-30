@@ -180,11 +180,6 @@ sealed class SourceCheckDetailPage : UITableViewController
     void ReloadAll() { RebuildGroups(); UpdateToolbar(); TableView.ReloadData(); }
     int IndexAt(NSIndexPath path)=>groups[path.Section].Indices[path.Row];
 
-    public override void ViewDidLoad()
-    {
-        base.ViewDidLoad();
-        UI.InstallHeadingRotor(this,static (page,s)=>true);
-    }
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);

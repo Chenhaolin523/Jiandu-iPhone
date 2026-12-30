@@ -86,7 +86,6 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        UI.InstallHeadingRotor(this,static (page,s)=>page.sections[s].IsHistory || !string.IsNullOrEmpty(page.sections[s].Title));
         Rebuild();
     }
 

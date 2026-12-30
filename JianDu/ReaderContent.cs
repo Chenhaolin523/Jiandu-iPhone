@@ -115,6 +115,10 @@ partial class Reader
         ready.Contains((int)section)?book.Chapters[section].Paragraphs.Length:1;
     void Reveal(bool focus,bool alignTop=false,bool focusParagraph=false)
     {
+        if(chapter<0 || chapter>=book.Chapters.Length || !ready.Contains(chapter)) return;
+        var lines=book.Chapters[chapter].Paragraphs;
+        if(lines.Length==0) return;
+        row=Math.Clamp(row,0,lines.Length-1);
         var path=NSIndexPath.FromRowSection(row,chapter);
         bool smooth=!focus && !alignTop && IsPlayingThisBook && UI.Animate && !UIAccessibility.IsVoiceOverRunning;
         TableView.ScrollToRow(path,(focus || alignTop)?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,smooth);

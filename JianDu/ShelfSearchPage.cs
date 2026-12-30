@@ -47,7 +47,6 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
         UI.Layout(TableView);
-        UI.InstallHeadingRotor(this,static (page,s)=>true);
         ReloadMatches();
     }
 
@@ -152,7 +151,8 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         NavigationItem.Prompt="正在打开图书";
         try {
             var b=await Task.Run(()=>{using var db=new Library(State.DatabasePath); return db.Open(e.Id,false);},cts.Token);
-            int c=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
+            var latest=Db.ShelfPosition(e.Id) ?? e.At;
+            int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
             if(target=="阅读") await Screens.EnsureChapter(b,c,cts.Token);
             cts.Token.ThrowIfCancellationRequested();
             if(NavigationController?.TopViewController!=this) return;
@@ -161,7 +161,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
                 "目录"=>Screens.Contents(b,Choose,c),
                 "书签"=>Screens.Marks(b,Choose),
                 "详情"=>Screens.Detail(b),
-                _=>new Reader(b,c,e.At.Row)
+                _=>new Reader(b,c,latest.Row)
             });
         } catch(OperationCanceledException) {}
         catch(Exception ex) { this.Notice("无法打开图书",ex.Message); }

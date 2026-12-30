@@ -123,14 +123,15 @@ static class Screens
                     $"第 {currentChap} / {e.Count} 章 · {percent}%"}.Where(s=>s!=""));
                 void Open(string target)=>p.Work("正在打开图书",async ct=>{
                     var b=await Storage(db=>db.Open(e.Id,false),ct);
-                    int c=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
+                    var latest=Db.ShelfPosition(e.Id) ?? e.At;
+                    int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
                     if(target=="阅读") await EnsureChapter(b,c,ct);
                     ct.ThrowIfCancellationRequested();
                     if(p.NavigationController?.TopViewController!=p) return;
                     void Choose(Page q,int section,int r)=>Read(q,b,section,r);
                     p.Push(target switch {
                         "目录"=>Contents(b,Choose,c),"书签"=>Marks(b,Choose),
-                        "详情"=>Detail(b),_=>new Reader(b,c,e.At.Row)
+                        "详情"=>Detail(b),_=>new Reader(b,c,latest.Row)
                     });
                 });
                 var options=new List<Page.Option> {
@@ -151,7 +152,11 @@ static class Screens
         p.Header(b.Title);
         if(!string.IsNullOrWhiteSpace(b.Author)) p.Add("作者",null,b.Author,symbol:"person");
         p.Add("简介",null,string.IsNullOrWhiteSpace(b.Intro)?"无":b.Intro,symbol:"text.alignleft");
-        p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>Read(p,b,chapter,e.At.Row,explicitLocation:false),b.Chapters[chapter].Title,symbol:"book.fill");
+        p.Add(e.At.Modified==0?"开始阅读":"继续阅读",()=>{
+            var latest=Db.ShelfPosition(id) ?? e.At;
+            int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
+            Read(p,b,c,latest.Row,explicitLocation:false);
+        },b.Chapters[chapter].Title,symbol:"book.fill");
         p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r),chapter)),$"共 {e.Count} 章",symbol:"list.bullet");
         p.Add("书签",()=>p.Push(Marks(b,(q,c,r)=>Read(q,b,c,r))),$"{Db.Marks(id).Count} 个",symbol:"bookmark");
         p.Add("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{ Db.Group(id,g);p.Refresh(); }),e.Group,symbol:"folder");

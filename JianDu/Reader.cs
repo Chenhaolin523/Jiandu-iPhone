@@ -17,7 +17,7 @@ partial class Reader : UITableViewController
     int chapter,row;
     long started;
     long openedAt;
-    bool active,commitReadingPosition;
+    bool active,commitReadingPosition,needsForegroundReveal;
     bool reflowing;
     double priorWidth,lastReadingY;
     readonly UIBarButtonItem previous,next,more;
@@ -109,7 +109,6 @@ partial class Reader : UITableViewController
     public override void ViewDidLoad()
     {
         base.ViewDidLoad();
-        UI.InstallHeadingRotor(this,static (page,s)=>true);
     }
     public override void ViewWillAppear(bool animated)
     {
@@ -181,7 +180,7 @@ partial class Reader : UITableViewController
             Db.MarkOpened(book.Id,openedAt);
         }
         Save(row,true);
-        Reveal(!IsPlayingThisBook);
+        Reveal(!IsPlayingThisBook,focusParagraph:!IsPlayingThisBook && row>0);
         lastReadingY=TableView.ContentOffset.Y;
         Nearby(chapter);
         var nc=NSNotificationCenter.DefaultCenter;
@@ -200,10 +199,11 @@ partial class Reader : UITableViewController
         }));
         observers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=> {
             RecordTime();
+            if(IsPlayingThisBook || speaking) needsForegroundReveal=true;
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
             UpdateReadingClock();
-            if(IsPlayingThisBook) Reveal(false);
+            SyncFromAudioOnForeground();
         }));
     }
     public override void ViewWillDisappear(bool animated)
