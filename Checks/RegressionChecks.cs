@@ -709,11 +709,26 @@ static class RegressionChecks
                 """).Single();
             var loaded=await new Online(client).Load(source,index[0],default,_=>{turns++;return Task.CompletedTask;});
             check(loaded.Paragraphs.Length==3 && pages==3 && turns==3,"一章分多页时，每页都单独限速");
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var stalled=new HttpClient(new Fake((_,_)=>new(HttpStatusCode.OK){Content=new StalledContent(release.Task)})) {
+                Timeout=TimeSpan.FromMilliseconds(150)
+            };
+            using var guard=new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            bool timedOut=false;
+            try { await new Online(stalled).Load(source,index[0],guard.Token); }
+            catch(OperationCanceledException) { timedOut=!guard.IsCancellationRequested; }
+            finally { release.SetResult(); }
+            check(timedOut,"收到响应头后正文卡住也会按页超时，下载队列可继续重试");
         }
         check(db.SaveDownloaded("d",5,index[5] with {Paragraphs=["正文"]}) && db.Downloaded(book).Contains(5),"下载的章节写入书架");
         check(!db.SaveDownloaded("d",120,index[0] with {Paragraphs=["越界"]}),"已变化的目录不能写入越界章节");
         db.Delete("d");
         check(!db.SaveDownloaded("d",6,index[6] with {Paragraphs=["正文"]}) && db.Downloaded(book).Count==0,"书籍移除后，下载中的章节不再写入");
+    }
+    sealed class StalledContent(Task release):HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream,TransportContext? context)=>release;
+        protected override bool TryComputeLength(out long length) { length=0;return false; }
     }
     static async Task Updates(Action<bool,string> check)
     {

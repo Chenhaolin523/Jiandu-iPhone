@@ -132,6 +132,11 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
     }
     async Task<(string Text,string Url)> Page(Source src,string url,CancellationToken token,string? form=null)
     {
+        // ResponseHeadersRead only enforces HttpClient.Timeout until the headers arrive.
+        // Keep each page bounded through its body, including when running the offline queue.
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(client.Timeout);
+        token=deadline.Token;
         string current=Link(src,src.Url,url);
         for(int hop=0;hop<=5;hop++) {
             using var request=new HttpRequestMessage(form==null?HttpMethod.Get:HttpMethod.Post,current);

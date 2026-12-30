@@ -255,9 +255,9 @@ static class Screens
                 Read(p,b,Math.Clamp(latest.Chapter,0,b.Chapters.Length-1),latest.Row);
             })]
         }});
-        if(!string.IsNullOrWhiteSpace(b.Intro)) {
+        if(b.Source!="" || !string.IsNullOrWhiteSpace(b.Intro)) {
             p.Header("简介");
-            p.Add(b.Intro.Trim());
+            p.Add(string.IsNullOrWhiteSpace(b.Intro)?"无":b.Intro.Trim());
         }
         p.Header("内容");
         p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r,JumpKind.Contents),chapter)),$"共 {e.Count} 章",symbol:"list.bullet");
@@ -982,9 +982,9 @@ static class Screens
                 :hasProgress && loaded!=null && existing.Chapter<loaded.Chapters.Length?loaded.Chapters[existing.Chapter].Title
                 :hasProgress?$"第 {existing.Chapter+1} 章":"已在书架，还没有读";
             p.Add(new ListRow(title) {Top=new(title,author,status,existing==null?"online:"+title:bookId,existing==null?null:()=>Db.Cover(bookId)) {Buttons=buttons.ToArray()}});
-            if(!string.IsNullOrWhiteSpace(intro)) {
+            if(!fetching || !string.IsNullOrWhiteSpace(intro)) {
                 p.Header("简介");
-                p.Add(intro.Trim());
+                p.Add(string.IsNullOrWhiteSpace(intro)?"无":intro.Trim());
             }
             p.Header("内容");
             if(fetching) {
