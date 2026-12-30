@@ -9,27 +9,34 @@ partial class Reader
     bool speaking => IsAudioBook && AudioPlayer.Shared.Speaking;
     bool IsPlayingThisBook => IsAudioBook && AudioPlayer.Shared.IsPlaying;
 
-    void AttachAudio()
+    bool AttachAudio()
     {
         AudioPlayer.Shared.StateChanged+=OnAudioStateChanged;
         AudioPlayer.Shared.PositionChanged+=OnAudioPositionChanged;
-        if(IsAudioBook && AudioPlayer.Shared.Speaking) {
-            int c=AudioPlayer.Shared.Chapter,r=AudioPlayer.Shared.Row,off=AudioPlayer.Shared.Offset;
-            if(c>=0 && c<book.Chapters.Length && AudioPlayer.Shared.CurrentBook is {} current && AdoptChapter(current,c)) {
-                chapter=c;
-                row=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
-                offset=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[row].Length-1));
-            }
-        }
+        bool resumed=ApplyAudioCursor(ExpectedAudioCursor());
+        needsForegroundReveal=false;
         SyncPlayButton();
         SyncChapterButtons();
+        return resumed && (speaking || offset>0);
     }
-    bool AdoptChapter(Book current,int c)
+    Cursor ExpectedAudioCursor()
     {
-        if(c>=current.Chapters.Length || current.Chapters[c].Url!=book.Chapters[c].Url ||
-            current.Chapters[c].Paragraphs.Length==0) return false;
+        if(needsForegroundReveal && !speaking) {
+            if(Db.ShelfPosition(book.Id) is {} saved) return new(saved.Chapter,saved.Row);
+            if(IsAudioBook) return new(AudioPlayer.Shared.Chapter,AudioPlayer.Shared.Row);
+        }
+        return new(chapter,row,offset);
+    }
+    bool ApplyAudioCursor(Cursor expected)
+    {
+        var player=AudioPlayer.Shared;
+        if(player.CurrentBook is not {} current ||
+           ReadingNavigation.AudioCursor(book,current,new(player.Chapter,player.Row,player.Offset),
+               player.Speaking,expected) is not {} position) return false;
+        int c=position.Chapter;
         if(book.Chapters[c].Paragraphs.Length==0) book.Chapters[c]=current.Chapters[c];
         if(ready.Add(c)) ReloadPreservingViewport(c);
+        (chapter,row,offset)=position;
         return true;
     }
     void DetachAudio()
@@ -42,65 +49,50 @@ partial class Reader
         SyncPlayButton();
         SyncChapterButtons();
     });
-    void OnAudioPositionChanged(Book activeBook,int c,int r,int off)=>BeginInvokeOnMainThread(()=>{
+    void OnAudioPositionChanged(Book activeBook,int c,int r,int _) =>BeginInvokeOnMainThread(()=>{
         if(!active || activeBook.Id!=book.Id) return;
-        if(c<0 || c>=book.Chapters.Length) return;
         var player=AudioPlayer.Shared;
-        if(!ReferenceEquals(player.CurrentBook,activeBook) || player.Chapter!=c || player.Row!=r ||
-            !AdoptChapter(activeBook,c)) return;
-        chapter=c;
-        row=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
-        offset=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[row].Length-1));
-        SyncChapterButtons();
-        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) {
-            needsForegroundReveal=false;
-            Reveal(false);
-        } else {
+        if(!ReferenceEquals(player.CurrentBook,activeBook) || player.Chapter!=c || player.Row!=r) return;
+        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) {
             needsForegroundReveal=true;
+            return;
         }
+        // Get the live offset instead of replaying a value queued at the start of the paragraph.
+        if(!ApplyAudioCursor(new(c,r))) return;
+        SyncChapterButtons();
+        if(!needsForegroundReveal) Reveal(false);
     });
     void SyncFromAudioOnForeground()
     {
-        if(!active) return;
-        bool changed=false;
-        if(IsAudioBook && AudioPlayer.Shared.Speaking && AudioPlayer.Shared.CurrentBook is {} current) {
-            int c=AudioPlayer.Shared.Chapter,r=AudioPlayer.Shared.Row,off=AudioPlayer.Shared.Offset;
-            if(c>=0 && c<book.Chapters.Length && AdoptChapter(current,c)) {
-                int clampedRow=Math.Clamp(r,0,book.Chapters[c].Paragraphs.Length-1);
-                int clampedOff=Math.Clamp(off,0,Math.Max(0,book.Chapters[c].Paragraphs[clampedRow].Length-1));
-                if(chapter!=c || row!=clampedRow || offset!=clampedOff) changed=true;
-                chapter=c;
-                row=clampedRow;
-                offset=clampedOff;
-            }
-        } else if(needsForegroundReveal && Db.ShelfPosition(book.Id) is {} saved &&
-                  saved.Chapter>=0 && saved.Chapter<book.Chapters.Length) {
-            int c=saved.Chapter;
+        if(!active || (!needsForegroundReveal && !speaking)) return;
+        CancelPendingFocus();
+        userDragging=false;
+        var before=new Cursor(chapter,row,offset);
+        var expected=ExpectedAudioCursor();
+        if(!ApplyAudioCursor(expected) && !speaking && expected.Chapter>=0 && expected.Chapter<book.Chapters.Length) {
+            int c=expected.Chapter;
             if(!ready.Contains(c)) {
                 var cached=book.Chapters[c].Paragraphs.Length>0
                     ? book.Chapters[c].Paragraphs
                     : Db.ReadChapter(book.Id,c,book.Chapters[c].Url);
                 if(cached is {Length:>0}) {
-                    if(book.Chapters[c].Paragraphs.Length==0) book.Chapters[c]=book.Chapters[c] with {Paragraphs=cached};
+                    book.Chapters[c]=book.Chapters[c] with {Paragraphs=cached};
                     if(ready.Add(c)) ReloadPreservingViewport(c);
                 }
             }
             if(ready.Contains(c) && book.Chapters[c].Paragraphs.Length>0) {
-                int clampedRow=Math.Clamp(saved.Row,0,book.Chapters[c].Paragraphs.Length-1);
-                if(chapter!=c || row!=clampedRow) {
-                    changed=true;
-                    offset=0;
-                }
                 chapter=c;
-                row=clampedRow;
+                row=Math.Clamp(expected.Row,0,Lines.Length-1);
+                if(before.Chapter!=chapter || before.Row!=row) offset=0;
             }
         }
         SyncPlayButton();
         SyncChapterButtons();
-        if(IsPlayingThisBook || needsForegroundReveal || changed) {
+        if(IsPlayingThisBook || needsForegroundReveal || before!=new Cursor(chapter,row,offset)) {
             needsForegroundReveal=false;
-            CancelPendingFocus();
-            Reveal(focus:!IsPlayingThisBook,focusParagraph:!IsPlayingThisBook && row>0);
+            commitReadingPosition=false;
+            bool focus=!IsPlayingThisBook && PresentedViewController==null;
+            Reveal(focus,alignTop:true,focusParagraph:true);
             lastReadingY=TableView.ContentOffset.Y;
         }
     }

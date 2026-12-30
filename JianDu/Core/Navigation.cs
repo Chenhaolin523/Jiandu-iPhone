@@ -16,6 +16,22 @@ public static class PausedAudio
 }
 public static class ReadingNavigation
 {
+    // The player retains a word offset even after giving up its audio session.
+    // A stopped player must not replace a different selection or a newer saved paragraph.
+    public static Cursor? AudioCursor(Book reader,Book? audio,Cursor position,bool sessionActive,Cursor expected)
+    {
+        int c=position.Chapter,r=position.Row;
+        if(audio==null || audio.Id!=reader.Id || c<0 || c>=audio.Chapters.Length ||
+           c>=reader.Chapters.Length || reader.Chapters[c].Url!=audio.Chapters[c].Url) return null;
+        if(!sessionActive && (expected.Chapter!=c || expected.Row!=r)) return null;
+        var lines=audio.Chapters[c].Paragraphs;
+        if(r<0 || r>=lines.Length || lines[r].Length==0) return null;
+        var shown=reader.Chapters[c].Paragraphs;
+        if(shown.Length>0 && (r>=shown.Length || shown[r]!=lines[r])) return null;
+        int off=Math.Clamp(position.Offset,0,lines[r].Length-1);
+        return position with {Offset=Boundary(lines[r],off)};
+    }
+
     public static int Seconds(this Jump unit)=>unit switch {
         Jump.Seconds15=>15,Jump.Seconds30=>30,Jump.Seconds60=>60,_=>0
     };

@@ -90,6 +90,25 @@ static class RegressionChecks
         var gapped=Import.Txt("gap","缺号","【1 第1章】\n第一段\n【2 第2章】\n第二段\n【4 第4章】\n第四段");
         check(gapped.Chapters.Length==3 && gapped.Chapters[2].Title=="【4 第4章】","递增导出编号容忍偶发跳号");
         string[][] chapters=[["今天。明天！","第一句。第二句。"],["最后一章。"],[new string('甲',180)+"𠮷。"]];
+        var playbackBook=new Book("playback","测试","",[
+            new("第一章",chapters[0],"chapter-a"),new("第二章",chapters[1],"chapter-b"),new("第三章",chapters[2],"chapter-c")
+        ]);
+        var readerBook=playbackBook with { Chapters=playbackBook.Chapters.Select(c=>c with {Paragraphs=[]}).ToArray() };
+        var origin=new Cursor(0,0);
+        var paused=new Cursor(1,0,3);
+        check(ReadingNavigation.AudioCursor(readerBook,playbackBook,paused,true,origin)==paused,
+            "后台跨章后耳机暂停，优先采用播放器的首段与句内位置");
+        check(ReadingNavigation.AudioCursor(readerBook,playbackBook,paused,false,new(1,0))==paused,
+            "音频会话已释放但保存的段落一致时保留句内位置");
+        check(ReadingNavigation.AudioCursor(readerBook,playbackBook,paused,false,origin)==null &&
+            ReadingNavigation.AudioCursor(readerBook,playbackBook,new(0,1,2),false,origin)==null,
+            "停止后的旧播放器位置不能覆盖新选章节或段落");
+        check(ReadingNavigation.AudioCursor(readerBook,playbackBook with {Id="other"},paused,true,origin)==null &&
+            ReadingNavigation.AudioCursor(readerBook,playbackBook with {Chapters=[new("变更",["甲"],"different")]},origin,true,origin)==null &&
+            ReadingNavigation.AudioCursor(readerBook,playbackBook,new(0,80),true,origin)==null,
+            "拒绝其他图书、目录已变或越界的旧朗读位置");
+        check(ReadingNavigation.AudioCursor(readerBook,playbackBook,new(2,0,181),true,origin)==new Cursor(2,0,180),
+            "句内恢复不截断扩展汉字");
         Task<Cursor?> JumpTo(Cursor from,Jump jump,bool forward)=>ReadingNavigation.Move(from,jump,forward,chapters.Length,
             i=>Task.FromResult(chapters[i]),[new(0,1,"上"),new(1,100,"坏"),new(2,0,"下")],2,default);
         check(await JumpTo(new(0,0),Jump.Sentence,true)==new Cursor(0,0,3) &&

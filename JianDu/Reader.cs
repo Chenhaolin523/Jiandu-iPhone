@@ -99,6 +99,7 @@ partial class Reader : UITableViewController
             await Screens.EnsureChapter(book,c,ct);
             ct.ThrowIfCancellationRequested();
             if(p.NavigationController is not {} nav || nav.TopViewController!=p || NavigationController!=nav) return;
+            needsForegroundReveal=false;
             chapter=c;row=Math.Clamp(r,0,Lines.Length-1);offset=0;
             AudioPlayer.Shared.SelectLocation(book,chapter,row);
             nav.PopToViewController(this,UI.Animate);
@@ -106,10 +107,6 @@ partial class Reader : UITableViewController
     }
     UIToolbarAppearance? savedToolbarStyle,savedToolbarEdge;
     BookTheme.Palette CurrentPalette => BookTheme.ForOption(Screens.Option("paper",4));
-    public override void ViewDidLoad()
-    {
-        base.ViewDidLoad();
-    }
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
@@ -172,7 +169,7 @@ partial class Reader : UITableViewController
         active=true;
         if(NavigationController?.InteractivePopGestureRecognizer is {} back)
             swipeRight?.RequireGestureRecognizerToFail(back);
-        AttachAudio();
+        bool resumedAudio=AttachAudio();
         State.MagicTap=PerformMagicTap;
         UpdateReadingClock();
         if(openedAt==0) {
@@ -180,7 +177,7 @@ partial class Reader : UITableViewController
             Db.MarkOpened(book.Id,openedAt);
         }
         Save(row,true);
-        Reveal(!IsPlayingThisBook,focusParagraph:!IsPlayingThisBook && row>0);
+        Reveal(!IsPlayingThisBook,focusParagraph:resumedAudio);
         lastReadingY=TableView.ContentOffset.Y;
         Nearby(chapter);
         var nc=NSNotificationCenter.DefaultCenter;
@@ -188,7 +185,8 @@ partial class Reader : UITableViewController
         observers.Add(nc.AddObserver(UIView.SwitchControlStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.VoiceOverStatusDidChangeNotification,_=>Reflow()));
         observers.Add(nc.AddObserver(UIView.ElementFocusedNotification,n=>{
-            if(reflowing || IsPlayingThisBook || loading!=null || !active) return;
+            if(reflowing || speaking || needsForegroundReveal || loading!=null || !active ||
+                UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
             var item=n.UserInfo?[UIView.FocusedElementKey];
             if(item is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} path)
                 ScheduleFocus(path.Section,path.Row);
@@ -199,7 +197,9 @@ partial class Reader : UITableViewController
         }));
         observers.Add(UIApplication.Notifications.ObserveWillResignActive((_,_)=> {
             RecordTime();
-            if(IsPlayingThisBook || speaking) needsForegroundReveal=true;
+            CancelPendingFocus();
+            userDragging=false;
+            if(speaking) needsForegroundReveal=true;
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
             UpdateReadingClock();
@@ -209,12 +209,14 @@ partial class Reader : UITableViewController
     public override void ViewWillDisappear(bool animated)
     {
         active=false;
+        userDragging=false;
         if(NavigationController?.Toolbar is {} bar && savedToolbarStyle!=null) {
             bar.StandardAppearance=savedToolbarStyle;
             bar.ScrollEdgeAppearance=savedToolbarEdge;
             savedToolbarStyle=savedToolbarEdge=null;
         }
-        if(commitReadingPosition && !speaking) {
+        if(speaking) needsForegroundReveal=true;
+        if(commitReadingPosition && !speaking && !needsForegroundReveal) {
             Save(row,true);
             if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row,openedAt);
         }
@@ -259,7 +261,8 @@ partial class Reader : UITableViewController
         CancelPendingFocus();
         focusCommit=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(800),_=>{
             focusCommit=null;
-            if(active && !IsPlayingThisBook && loading==null && !reflowing) {
+            if(active && !needsForegroundReveal && loading==null && !reflowing &&
+                UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active) {
                 // Focus alone must not write history or change a paused audio session.
                 if(!speaking && ready.Contains(targetChapter) && (chapter!=targetChapter || row!=targetRow)) {
                     chapter=targetChapter;
@@ -289,8 +292,13 @@ partial class Reader : UITableViewController
         row=n; Db.Move(book.Id,chapter,n);
     }
     double dragStart;
+    bool userDragging;
     [Export("scrollViewWillBeginDragging:")]
-    public void BeginDrag(UIScrollView view)=>dragStart=view.ContentOffset.Y;
+    public void BeginDrag(UIScrollView view)
+    {
+        dragStart=view.ContentOffset.Y;
+        userDragging=active && !needsForegroundReveal && !IsPlayingThisBook;
+    }
     [Export("scrollViewWillEndDragging:withVelocity:targetContentOffset:")]
     public void EndDrag(UIScrollView view,CoreGraphics.CGPoint velocity,ref CoreGraphics.CGPoint target)
     {
@@ -316,7 +324,11 @@ partial class Reader : UITableViewController
     public void DragEnd(UIScrollView view,bool decelerate) { if(!decelerate) RememberScroll(); }
     void RememberScroll()
     {
-        if(active && !IsPlayingThisBook && !UIAccessibility.IsVoiceOverRunning &&
+        if(!userDragging) return;
+        userDragging=false;
+        if(active && !needsForegroundReveal && !IsPlayingThisBook && !UIAccessibility.IsVoiceOverRunning &&
+            UIApplication.SharedApplication.ApplicationState==UIApplicationState.Active &&
+            Math.Abs(TableView.ContentOffset.Y-dragStart)>1 &&
             TableView.IndexPathsForVisibleRows is {Length:>0} paths) {
             var first=paths.OrderBy(p=>p.Section).ThenBy(p=>p.Row).First();
             SelectPosition(first.Section,first.Row);
