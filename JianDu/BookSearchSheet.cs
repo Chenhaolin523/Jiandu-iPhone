@@ -55,7 +55,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         searchBar.SearchTextField.ClearButtonMode=UITextFieldViewMode.WhileEditing;
         NavigationItem.LargeTitleDisplayMode=UINavigationItemLargeTitleDisplayMode.Never;
         NavigationItem.TitleView=searchBar;
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("关闭",UI.DoneStyle,(_,_)=>Dismiss()) {
+        NavigationItem.RightBarButtonItem=new UIBarButtonItem("关闭",UIBarButtonItemStyle.Done,(_,_)=>Dismiss()) {
             AccessibilityIdentifier="booksearch.close"
         };
     }
