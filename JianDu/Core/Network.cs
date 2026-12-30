@@ -291,8 +291,10 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         }
         return matches.ToArray();
     }
-    public async Task<Book> Details(Result match,CancellationToken token)
+    // Bulk work passes a pace, so that even a chapter of many pages asks the site slowly.
+    public async Task<Book> Details(Result match,CancellationToken token,Func<CancellationToken,Task>? pace=null)
     {
+        Task Turn()=>pace?.Invoke(token)??Task.CompletedTask;
         var src=match.Source;
         string toc=match.Link,name=match.Name,author=match.Author,intro=match.Intro;
         string tocRule=src.Rule("ruleBookInfo","tocUrl");
@@ -305,6 +307,7 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
             if(introRule.Length>0) try {var i=root.Field(introRule);if(i.Length>0) intro=i;} catch(InvalidDataException) {}
         }
         if (tocRule.Length>0) {
+            await Turn();
             var detail=await Page(src,match.Link,token);
             using var info = new RulePage(detail.Text,transform);
             ExtractInfo(info.Root);
@@ -315,6 +318,7 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         var fetched=new HashSet<string>();
         while(fetched.Add(toc)) {
             if(fetched.Count>120) throw new InvalidDataException("目录超过 120 页，已停止，未覆盖原目录。");
+            await Turn();
             var result=await Page(src,toc,token);
             toc=result.Url;
             using var page=new RulePage(result.Text,transform);
@@ -336,13 +340,14 @@ public class Online(HttpClient client, Func<string,string,string>? transform = n
         if(chapters.Count==0) throw new InvalidDataException("没有匹配到目录，请检查规则。");
         return new(Book.Key(match.Link),name,author,chapters.ToArray(),src.Url,match.Link,Intro:intro);
     }
-    public async Task<Chapter> Load(Source src,Chapter chapter,CancellationToken token)
+    public async Task<Chapter> Load(Source src,Chapter chapter,CancellationToken token,Func<CancellationToken,Task>? pace=null)
     {
         var lines=new List<string>();
         string url=chapter.Url;
         var seen=new HashSet<string>();
         while(seen.Add(url)) {
             if (seen.Count>12) throw new InvalidDataException("章节分页超过 12 页，未保存不完整的章节。");
+            if(pace!=null) await pace(token);
             var result=await Page(src,url,token);
             url=result.Url;
             using var page=new RulePage(result.Text,transform);

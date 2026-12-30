@@ -507,6 +507,9 @@ static class RegressionChecks
             "朗读高亮取得当前整句的范围");
         ImportShapes(folder,check);
         ShelfOrder(check);
+        JumpHistory(check);
+        await Downloads(check);
+        await Updates(check);
         using(var cancelled=new CancellationTokenSource()) {
             cancelled.Cancel();
             bool stopped=false;
@@ -611,6 +614,129 @@ static class RegressionChecks
         var remote=new Snapshot(1,[new Progress("same",new Position(0,2,200),[])]);
         check(db.ShelfPosition("same")?.Modified==100 && Dav.Merge(db.Export(),remote).Books.Single().At==remote.Books.Single().At,
             "重导只校准位置，不能用导入时间覆盖另一设备较新的阅读进度");
+    }
+    static void JumpHistory(Action<bool,string> check)
+    {
+        check(ReadingNavigation.ChapterLabel("第十二章 回信",12)==("第十二章","回信") && ReadingNavigation.ChapterLabel("第3章",0)==("第3章","") &&
+            ReadingNavigation.ChapterLabel("第一章时光倒流",0)==("第一章","时光倒流") && ReadingNavigation.ChapterLabel("楔子",0)==("第 1 章","楔子") &&
+            ReadingNavigation.ChapterLabel("第三回合开始了",4)==("第 5 章","第三回合开始了"),"跳转记录优先使用章节标题自带的编号");
+        check(ReadingNavigation.Excerpt("第一句。第二句很长。",5)=="第二句很长。" && ReadingNavigation.Excerpt(new string('长',80),0).Length==61,"跳转记录取当前句并限制长度");
+        using var db=new Library(":memory:");
+        var book=new Book("j","跳转","",Enumerable.Range(1,40).Select(i=>new Chapter($"第{i}章",["甲句。乙句。","丙句。"])).ToArray());
+        db.Save(book);
+        db.AddJump("j",JumpKind.Left,new(0,1),"丙句。");
+        db.AddJump("j",JumpKind.Left,new(1,1),"丙句。");
+        check(db.Jumps("j").Single() is {Chapter:1,Kind:JumpKind.Left},"连续退出只保留最近一次上次阅读到");
+        db.AddJump("j",JumpKind.Read,new(1,1),"丙句。");
+        check(db.Jumps("j").Count==1,"出发位置已在记录中时不重复添加");
+        db.AddJump("j",JumpKind.Read,new(2,0),"甲句。");
+        db.AddJump("j",JumpKind.Search,new(5,0,3),"乙句。");
+        db.AddJump("j",JumpKind.Contents,new(7,0),"");
+        db.AddJump("j",JumpKind.Search,new(5,0,3),"乙句。");
+        check(db.Jumps("j").Select(x=>(x.Kind,x.Chapter)).SequenceEqual([(JumpKind.Search,5),(JumpKind.Contents,7),(JumpKind.Read,2),(JumpKind.Left,1)]),
+            "跳转记录从新到旧排列，重复跳转移到最前");
+        check(db.Jumps("j")[0].Kind.Reason()=="通过搜索跳转" && db.Jumps("j")[3].Kind.Reason()=="上次阅读到","跳转方式有对应说明");
+        for(int i=8;i<38;i++) db.AddJump("j",JumpKind.Bookmark,new(i,0),"甲句。");
+        check(db.Jumps("j").Count==Library.JumpLimit && db.Jumps("j")[0].Chapter==37 && db.Jumps("j")[^1].Chapter==18,"每本书最多保留 20 条跳转记录");
+        db.ClearJumps("j");
+        db.AddJump("j",JumpKind.Search,new(0,1),"丙句。");
+        db.ImportLocal(new Book("j","跳转","",[new("第1章",["甲句。乙句。丙句。","尾。"])]));
+        check(db.Jumps("j").Single() is {Chapter:0,Row:0,Offset:6},"重新导入后跳转记录落在包含原句的位置");
+        db.Delete("j");
+        check(db.Jumps("j").Count==0,"移除书籍时一并删除跳转记录");
+    }
+    static async Task Downloads(Action<bool,string> check)
+    {
+        var index=Enumerable.Range(1,120).Select(i=>new Chapter($"第{i}章",[],$"https://ok.invalid/{i}")).ToArray();
+        var book=new Book("d","离线","",index,"https://ok.invalid","https://ok.invalid/d");
+        using var db=new Library(":memory:");
+        db.Save(book);
+        db.SaveChapter("d",0,index[0] with {Paragraphs=["正文"]});
+        db.SaveChapter("d",11,index[11] with {Paragraphs=["正文"]});
+        db.SaveChapter("d",30,index[30] with {Paragraphs=["正文"],Url="https://ok.invalid/old"});
+        var saved=db.Downloaded(book);
+        check(saved.SetEquals([0,11]) && Offline.Missing(book,saved).Length==118,"全书下载跳过已下载章节，网址变化的章节重新下载");
+        check(Offline.Missing(book,saved,10) is {Length:50} ahead && ahead[0]==10 && ahead[^1]==60 && Offline.Missing(book,saved,119).SequenceEqual([119]),
+            "下载后面 50 章从正在读的章节开始，不越过末章");
+        var waits=new List<double>();
+        Task Delay(TimeSpan time,CancellationToken ct) { ct.ThrowIfCancellationRequested();waits.Add(time.TotalSeconds);return Task.CompletedTask; }
+        async Task<(DownloadReport Report,int[] Tried)> Run(int count,Func<int,int,Exception?> fail,CancellationToken ct=default) {
+            var left=new Queue<int>(Enumerable.Range(0,count));
+            var tried=new List<int>();
+            waits.Clear();
+            var report=await Offline.Download(()=>left.Count==0?null:left.Peek(),(i,_)=>{
+                tried.Add(i);
+                return fail(i,tried.Count(x=>x==i)) is {} ex?Task.FromException(ex):Task.CompletedTask;
+            },(_,_)=>left.Dequeue(),Delay,ct);
+            return (report,tried.ToArray());
+        }
+        var busy=new HttpRequestException("busy",null,HttpStatusCode.TooManyRequests);
+        var ok=await Run(3,(i,n)=>i==1 && n<3?busy:null);
+        check(ok.Report==new DownloadReport(3,0,null) && ok.Tried.SequenceEqual([0,1,1,1,2]) && waits.SequenceEqual([5,20]),"书源限流时逐次延长等待，再继续同一章");
+        var refused=await Run(3,(_,_)=>busy);
+        check(refused.Report.Stopped?.Contains("限制")==true && refused.Tried.Length==4 && refused.Tried.All(i=>i==0),"持续被拒绝时停止，不再请求后面的章节");
+        var gone=await Run(8,(i,_)=>i==2?new HttpRequestException("gone",null,HttpStatusCode.NotFound):null);
+        check(gone.Report==new DownloadReport(7,1,null) && waits.Count==0,"单章不存在时跳过，不重复请求");
+        var broken=await Run(20,(_,_)=>new InvalidDataException("规则"));
+        check(broken.Report is {Skipped:5,Stopped:not null} && broken.Tried.Length==5,"连续 5 章无法解析时停止");
+        using(var stop=new CancellationTokenSource()) {
+            bool cancelled=false;
+            try { await Run(5,(i,_)=>{ if(i==2) stop.Cancel(); return null; },stop.Token); } catch(OperationCanceledException) { cancelled=true; }
+            check(cancelled,"取消后不再下载下一章");
+        }
+        waits.Clear();
+        var pace=new Pace(TimeSpan.FromSeconds(1),TimeSpan.Zero,Delay);
+        await pace.Wait(default);await pace.Wait(default);await pace.Wait(default);
+        check(waits.Count==2 && waits[0]>.5 && waits[1]>waits[0],"请求之间保持间隔");
+        int pages=0,turns=0;
+        using(var client=new HttpClient(new Fake((req,ct)=>{pages++;return new(HttpStatusCode.OK){
+            Content=new StringContent($"<article>第{pages}页。</article>"+(pages<3?$"<a id=n href=/c?{pages}>下页</a>":""))};}))) {
+            var source=Source.Parse("""
+                {"bookSourceName":"分页源","bookSourceUrl":"https://ok.invalid","searchUrl":"/s?q={{key}}",
+                 "ruleSearch":{"bookList":"a","name":"text","bookUrl":"href"},"ruleToc":{"chapterList":"a"},
+                 "ruleContent":{"content":"article@text","nextContentUrl":"#n@href"}}
+                """).Single();
+            var loaded=await new Online(client).Load(source,index[0],default,_=>{turns++;return Task.CompletedTask;});
+            check(loaded.Paragraphs.Length==3 && pages==3 && turns==3,"一章分多页时，每页都单独限速");
+        }
+        check(db.SaveDownloaded("d",5,index[5] with {Paragraphs=["正文"]}) && db.Downloaded(book).Contains(5),"下载的章节写入书架");
+        db.Delete("d");
+        check(!db.SaveDownloaded("d",6,index[6] with {Paragraphs=["正文"]}) && db.Downloaded(book).Count==0,"书籍移除后，下载中的章节不再写入");
+    }
+    static async Task Updates(Action<bool,string> check)
+    {
+        using var db=new Library(":memory:");
+        Chapter[] Index(int n)=>Enumerable.Range(1,n).Select(i=>new Chapter($"第{i}章",[],$"https://ok.invalid/{i}")).ToArray();
+        Book Make(string id,int n,string source="https://ok.invalid")=>new(id,id,"",Index(n),source,"https://ok.invalid/"+id);
+        db.Save(Make("a",3) with {Cover=[1]});
+        db.SaveChapter("a",1,Index(3)[1] with {Paragraphs=["正文"]});
+        db.Move("a",1,0);
+        var before=db.ShelfPosition("a");
+        var merged=Offline.Merge(db.Open("a"),Make("a",6));
+        check(merged.Chapters.Length==6 && merged.Chapters[1].Paragraphs.Length==1,"合并新目录时保留已下载正文");
+        check(db.SaveUpdate(merged,3) && db.SaveUpdate(Offline.Merge(db.Open("a",false),Make("a",8)),2) &&
+            db.FindEntry("a") is {Count:8,Fresh:5} && db.ShelfPosition("a")==before && db.Cover("a")!=null,"多次更新累计新增章节数，进度和封面不变");
+        db.MarkOpened("a");
+        check(db.FindEntry("a")?.Fresh==0,"打开书籍后清除新增标记");
+        foreach(var bad in new[]{Make("a",2),Make("a",9) with {Chapters=Index(9).Reverse().ToArray()}}) {
+            bool kept=false;
+            try { Offline.Merge(db.Open("a",false),bad); } catch(InvalidDataException) { kept=true; }
+            check(kept,"目录缩短或重排时保留本地版本");
+        }
+        db.Save(Make("b",3));
+        db.Save(Make("c",3,"https://other.invalid"));
+        var gone=Make("gone",3);
+        check(!db.SaveUpdate(gone,1) && db.FindEntry("gone")==null,"检查期间移除的书不会重新出现");
+        var steps=new List<int>();
+        int parallel=0,peak=0;
+        var results=await Offline.CheckUpdates(db.Shelf(),async (e,pace,ct)=>{
+            if(e.Source=="https://ok.invalid") peak=Math.Max(peak,Interlocked.Increment(ref parallel));
+            await Task.Delay(10,ct);
+            if(e.Source=="https://ok.invalid") Interlocked.Decrement(ref parallel);
+            return e.Id switch {"b"=>2,"c"=>throw new HttpRequestException("x",null,HttpStatusCode.BadGateway),_=>0};
+        },n=>{lock(steps) steps.Add(n);},default);
+        check(results.Single(x=>x.Entry.Id=="b").Added==2 && results.Single(x=>x.Entry.Id=="c").Problem=="书源返回 HTTP 502" &&
+            steps.Order().SequenceEqual([1,2,3]) && peak==1,"批量检查逐本报告结果，同一书源不并发请求");
     }
     static void ShelfOrder(Action<bool,string> check)
     {

@@ -77,6 +77,30 @@ public static class ReadingNavigation
         var (start,end)=SentenceRange(text,offset);
         return text[start..end].Trim();
     }
+    // The sentence at a place, short enough for a list and for speech.
+    public static string Excerpt(string line,int offset,int max=60)
+    {
+        string text=SentenceAt(line,offset);
+        if(text=="") text=line.Trim();
+        if(text.Length<=max) return text;
+        int cut=char.IsLowSurrogate(text[max])?max-1:max;
+        return text[..cut]+"…";
+    }
+    // "第十二章 回信" is ("第十二章","回信"). A title without a number is counted by its place in the table of contents.
+    public static (string Number,string Name) ChapterLabel(string title,int index)
+    {
+        var own=System.Text.RegularExpressions.Regex.Match(title,
+            @"^\s*(第\s*[0-9０-９零〇一二两三四五六七八九十百千万]{1,12}\s*[章回节節话話])([\s、:：.．,，\-—]*)(.*)$",
+            System.Text.RegularExpressions.RegexOptions.Singleline,TimeSpan.FromMilliseconds(100));
+        string rest=own.Groups[3].Value.Trim();
+        // "第三回合开始了" only looks like a number.
+        if(own.Success && (rest=="" || own.Groups[2].Length>0 || Import.IsNamedHeading(title))) return (own.Groups[1].Value,rest);
+        return ($"第 {index+1} 章",title.Trim());
+    }
+    public static string Reason(this JumpKind kind)=>kind switch {
+        JumpKind.Contents=>"通过目录跳转",JumpKind.Bookmark=>"通过书签跳转",JumpKind.Search=>"通过搜索跳转",
+        JumpKind.Paragraph=>"通过段落编号跳转",JumpKind.Timer=>"定时开始处",_=>"上次阅读到"
+    };
     static bool TryFuzzyMatch(ReadOnlySpan<char> text,string needle,out int startIndex,out int score)
     {
         startIndex=-1;score=0;

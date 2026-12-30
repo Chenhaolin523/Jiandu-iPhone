@@ -6,7 +6,11 @@ namespace ReadBox;
 
 public record Position(int Chapter, int Row, long Modified);
 public record Mark(int Chapter, int Row, string Label);
-public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, string Source, long LastOpened = 0)
+// How a place got into the jump history. Left and Read are places the reader came from, the others are destinations.
+public enum JumpKind { Left, Read, Contents, Bookmark, Search, Paragraph, Timer }
+public record JumpRecord(long Key, JumpKind Kind, int Chapter, int Row, int Offset, string Text, long At);
+public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, string Source, long LastOpened = 0,
+    int Fresh = 0)
 {
     public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
         Author.Contains(query,StringComparison.OrdinalIgnoreCase);
@@ -37,7 +41,7 @@ public sealed class Library : IDisposable
         CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,title TEXT,author TEXT,grp TEXT DEFAULT '',
           count INTEGER,chapter INTEGER DEFAULT 0,rownum INTEGER DEFAULT 0,modified INTEGER DEFAULT 0,
           seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER NOT NULL DEFAULT 0,
-          added INTEGER NOT NULL DEFAULT 0);
+          added INTEGER NOT NULL DEFAULT 0,fresh INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
@@ -47,6 +51,10 @@ public sealed class Library : IDisposable
           seconds INTEGER NOT NULL DEFAULT 0,opened INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS search_history(scope TEXT NOT NULL,term TEXT NOT NULL,modified INTEGER NOT NULL,
           PRIMARY KEY(scope,term));
+        CREATE TABLE IF NOT EXISTS jumps(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL,kind INTEGER NOT NULL,
+          chapter INTEGER NOT NULL,rownum INTEGER NOT NULL,off INTEGER NOT NULL,label TEXT NOT NULL,at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS jumps_book ON jumps(id,seq);
+        DELETE FROM jumps WHERE id NOT IN (SELECT id FROM books);
         """);
         bool Missing(string table,string column)=>!Rows($"PRAGMA table_info({table})",r=>r.GetString(1))
             .Contains(column,StringComparer.OrdinalIgnoreCase);
@@ -60,6 +68,8 @@ public sealed class Library : IDisposable
         });
         // Only books imported from now on have an arrival time. Existing ones keep their order.
         if(Missing("books","added")) Run("ALTER TABLE books ADD COLUMN added INTEGER NOT NULL DEFAULT 0");
+        // Chapters found by an update check since the book was last opened.
+        if(Missing("books","fresh")) Run("ALTER TABLE books ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0");
     }
 
     SqliteCommand Command(string sql, params object?[] args)
@@ -106,6 +116,7 @@ public sealed class Library : IDisposable
             if(prior==null) { SaveCore(ready);return; }
             var old=Open(book.Id);
             var marks=Marks(book.Id);
+            var jumps=Jumps(book.Id);
             (int C,int R) Locate(int c,int r) {
                 long at=0;
                 c=Math.Clamp(c,0,old.Chapters.Length-1);
@@ -129,6 +140,12 @@ public sealed class Library : IDisposable
             foreach(var m in marks) {
                 var pos=Locate(m.Chapter,m.Row);
                 Add(book.Id,new Mark(pos.C,pos.R,m.Label));
+            }
+            foreach(var jump in jumps) {
+                var pos=Locate(jump.Chapter,jump.Row);
+                string text=jump.Text.TrimEnd('…');
+                int at=text==""?-1:book.Chapters[pos.C].Paragraphs[pos.R].IndexOf(text,StringComparison.Ordinal);
+                Run("UPDATE jumps SET chapter=@p1,rownum=@p2,off=@p3 WHERE seq=@p0",jump.Key,pos.C,pos.R,Math.Max(0,at));
             }
         });
     }
@@ -205,9 +222,9 @@ public sealed class Library : IDisposable
         "SELECT chapter,rownum,modified FROM books WHERE id=@p0",
         r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),id).SingleOrDefault();
     // Covers can be a megabyte each. Lists ask for one with Cover when a row becomes visible.
-    const string EntryColumns="id,title,author,grp,count,chapter,rownum,modified,seconds,source,opened";
+    const string EntryColumns="id,title,author,grp,count,chapter,rownum,modified,seconds,source,opened,fresh";
     static Entry ReadEntry(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
-        new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.GetString(9),r.IsDBNull(10)? 0 : r.GetInt64(10));
+        new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.GetString(9),r.IsDBNull(10)? 0 : r.GetInt64(10),r.GetInt32(11));
     // Last opened, read or added first.
     public List<Entry> Shelf() => Rows($"SELECT {EntryColumns} FROM books ORDER BY max(opened,modified,added) DESC,title",ReadEntry);
     public Entry? FindEntry(string id) => Rows($"SELECT {EntryColumns} FROM books WHERE id=@p0",ReadEntry,id).SingleOrDefault();
@@ -215,6 +232,30 @@ public sealed class Library : IDisposable
     void StoreChapter(string id,int index,string url,byte[] data) =>
         Run("INSERT OR REPLACE INTO chapter_text(id,idx,url,body) VALUES(@p0,@p1,@p2,@p3)",id,index,url,data);
     public void SaveChapter(string id,int index,Chapter chapter) => StoreChapter(id,index,chapter.Url,Encode(chapter));
+    // A download may outlive the book. Its last chapter must not come back after the book was removed.
+    public bool SaveDownloaded(string id,int index,Chapter chapter)
+    {
+        using var cmd=Command("""
+            INSERT OR REPLACE INTO chapter_text(id,idx,url,body)
+            SELECT @p0,@p1,@p2,@p3 WHERE EXISTS(SELECT 1 FROM books WHERE id=@p0)
+            """,id,index,chapter.Url,Encode(chapter));
+        lock(writing) return cmd.ExecuteNonQuery()==1;
+    }
+    public HashSet<int> Downloaded(Book book)=>Rows("SELECT idx,url FROM chapter_text WHERE id=@p0",r=>(Index:r.GetInt32(0),Url:r.GetString(1)),book.Id)
+        .Where(x=>x.Index>=0 && x.Index<book.Chapters.Length && book.Chapters[x.Index].Url==x.Url).Select(x=>x.Index).ToHashSet();
+    // Saves a longer table of contents, unless the book left the shelf while it was being fetched.
+    public bool SaveUpdate(Book book,int added)
+    {
+        var ready=Prepare(book);
+        bool kept=false;
+        Atomic(()=>{
+            if(ShelfPosition(book.Id)==null) return;
+            SaveCore(ready);
+            if(added>0) Run("UPDATE books SET fresh=fresh+@p1 WHERE id=@p0",book.Id,added);
+            kept=true;
+        });
+        return kept;
+    }
     public string[]? ReadChapter(string id,int index,string url)=>Rows(
         "SELECT body FROM chapter_text WHERE id=@p0 AND idx=@p1 AND url=@p2",
         r=>JsonSerializer.Deserialize((byte[])r[0],ModelJson.Default.StringArray),id,index,url).SingleOrDefault();
@@ -247,7 +288,7 @@ public sealed class Library : IDisposable
     {
         long now=timestampMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Atomic(()=>{
-            Run("UPDATE books SET opened=@p1 WHERE id=@p0",id,now);
+            Run("UPDATE books SET opened=@p1,fresh=0 WHERE id=@p0",id,now);
             Run("UPDATE history SET opened=@p1 WHERE id=@p0",id,now);
         });
     }
@@ -327,7 +368,35 @@ public sealed class Library : IDisposable
     public void Remove(string id,Mark m) => Run("DELETE FROM marks WHERE id=@p0 AND chapter=@p1 AND rownum=@p2",id,m.Chapter,m.Row);
     public List<Mark> Marks(string id) => Rows("SELECT chapter,rownum,label FROM marks WHERE id=@p0 ORDER BY chapter,rownum",
         r=>new Mark(r.GetInt32(0),r.GetInt32(1),r.GetString(2)),id);
+    public const int JumpLimit=20;
+    // Newest first.
+    public List<JumpRecord> Jumps(string id) => Rows("SELECT seq,kind,chapter,rownum,off,label,at FROM jumps WHERE id=@p0 ORDER BY seq DESC",
+        r=>new JumpRecord(r.GetInt64(0),(JumpKind)r.GetInt32(1),r.GetInt32(2),r.GetInt32(3),r.GetInt32(4),r.GetString(5),r.GetInt64(6)),id);
+    public void AddJump(string id,JumpKind kind,Cursor place,string text) => Atomic(()=>{
+        var known=Jumps(id);
+        bool Same(JumpRecord x)=>x.Chapter==place.Chapter && x.Row==place.Row;
+        if(kind==JumpKind.Left) {
+            // Closing the book again and again keeps one record, not twenty.
+            if(known.Count>0 && known[0].Kind==JumpKind.Left) {
+                Run("DELETE FROM jumps WHERE seq=@p0",known[0].Key);
+                known.RemoveAt(0);
+            }
+            if(known.Count>0 && Same(known[0])) return;
+        } else if(kind==JumpKind.Read) {
+            // The way back is already in the list.
+            if(known.Any(Same)) return;
+        } else {
+            // Repeating a jump moves its record to the top.
+            foreach(var old in known.Where(x=>x.Kind==kind && Same(x))) Run("DELETE FROM jumps WHERE seq=@p0",old.Key);
+        }
+        Run("INSERT INTO jumps(id,kind,chapter,rownum,off,label,at) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6)",
+            id,(int)kind,place.Chapter,place.Row,place.Offset,text,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Run("DELETE FROM jumps WHERE id=@p0 AND seq NOT IN (SELECT seq FROM jumps WHERE id=@p0 ORDER BY seq DESC LIMIT @p1)",id,JumpLimit);
+    });
+    public void DeleteJump(long key) => Run("DELETE FROM jumps WHERE seq=@p0",key);
+    public void ClearJumps(string id) => Run("DELETE FROM jumps WHERE id=@p0",id);
     public void Delete(string id) => Atomic(()=> {
+        Run("DELETE FROM jumps WHERE id=@p0",id);
         Run("DELETE FROM marks WHERE id=@p0",id);
         Run("DELETE FROM chapter_text WHERE id=@p0",id);
         Run("DELETE FROM books WHERE id=@p0",id);
