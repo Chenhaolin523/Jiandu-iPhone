@@ -18,6 +18,9 @@ static class UI
     // New chapters. At least 6:1 on every background they appear on.
     public static readonly UIColor Fresh=UIColor.FromDynamicProvider(traits=>
         traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark ? UIColor.FromRGB(255,159,92) : UIColor.FromRGB(168,66,0));
+    // SystemRed is only 3.6:1 on white, too little for text of this size.
+    public static readonly UIColor Danger=UIColor.FromDynamicProvider(traits=>
+        traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark ? UIColor.FromRGB(255,118,110) : UIColor.FromRGB(192,28,22));
     // Book pages sit on a plain background. Settings keep the grouped look of the system.
     public static void MakePlain(UITableView table)
     {

@@ -156,7 +156,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             AccessibilityIdentifier="sourcecheck.selectall"
         };
         deleteButton=new UIBarButtonItem("删除",UIBarButtonItemStyle.Plain,(_,_)=>DeleteSelected()) {
-            TintColor=UIColor.SystemRed,
+            TintColor=UI.Danger,
             AccessibilityIdentifier="sourcecheck.delete"
         };
         var gap=new UIBarButtonItem(UIBarButtonSystemItem.FlexibleSpace);

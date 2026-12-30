@@ -69,7 +69,9 @@ sealed class ListCell(UITableViewCellStyle style,string reuse) : UITableViewCell
         if(row.CoverKey!=null) content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
         if(row.Rich!=null) content.AttributedText=row.Rich;
         if(row.Badge is {Length:>0} badge) content.SecondaryAttributedText=Look.Status(badge,row.Detail,UIFont.PreferredSubheadline);
-        if(row.Destructive) content.TextProperties.Color=UIColor.SystemRed;
+        if(row.Destructive) content.TextProperties.Color=UI.Danger;
+        // The chosen row stands out by weight as well as by its checkmark.
+        if(row.Selected && row.CoverKey==null && row.Rich==null) content.TextProperties.Font=UI.Bold(UIFont.PreferredBody);
         if(roomy && row.CoverKey is {} key) {
             content.Image=BookArt.Cover(key,row.Name,row.CoverData,52,75);
             content.ImageProperties.MaximumSize=new CGSize(52,75);
