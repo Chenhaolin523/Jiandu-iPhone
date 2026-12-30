@@ -21,15 +21,18 @@ partial class Reader : UITableViewController
     bool reflowing;
     double priorWidth,lastReadingY;
     readonly UIBarButtonItem previous,next,more;
+    UIFont? readingFont;
+    UIAccessibilityCustomRotor? bookmarkRotor;
     internal string BookId => book.Id;
     string[] Lines=>book.Chapters[chapter].Paragraphs;
     bool Paged=>Screens.Option("mode",2)==1 && !UI.Large && !UIAccessibility.IsSwitchControlRunning;
     void Arrange()
     {
-        playButton.SetCompact(UI.Large || TableView.Bounds.Width<390);
+        // Six controls share the bar. The label returns when there is room for it.
+        playButton.SetCompact(UI.Large || TableView.Bounds.Width<430);
         if(ToolbarItems is {Length:>0}) return;
         UIBarButtonItem Gap()=>new(UIBarButtonSystemItem.FlexibleSpace);
-        ToolbarItems=[previous,Gap(),play,Gap(),distance,Gap(),next,Gap(),more];
+        ToolbarItems=[previous,Gap(),rewind,Gap(),play,Gap(),fastForward,Gap(),next,Gap(),more];
     }
     public override void ViewDidLayoutSubviews()
     {
@@ -50,6 +53,7 @@ partial class Reader : UITableViewController
                 if(!active) return;
                 UI.Layout(TableView);
                 Arrange();
+                readingFont=null;
                 TableView.ReloadData();
                 Reveal(!speaking);
             } finally {reflowing=false;}
@@ -64,7 +68,8 @@ partial class Reader : UITableViewController
         HidesBottomBarWhenPushed=true;
         SetupButtons();
         play=new(playButton);
-        distance=new(distanceButton);
+        rewind=new(backButton);
+        fastForward=new(forwardButton);
         NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,Choose,chapter)));
         NavigationItem.BackButtonTitle="正文";
         UIBarButtonItem Tool(string symbol,string label,Action run)=>new(UIImage.GetSystemImage(symbol)!,
@@ -75,7 +80,7 @@ partial class Reader : UITableViewController
         more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
             AccessibilityLabel="更多",
             Width=44,
-            AccessibilityHint="展开搜索、章节导航、书签、阅读和听书设置",
+            AccessibilityHint="显示搜索、章节、书签、快进距离和设置",
             AccessibilityIdentifier="reader.more"
         };
         previous.AccessibilityIdentifier="reader.previous";
@@ -114,6 +119,8 @@ partial class Reader : UITableViewController
         NavigationController?.SetToolbarHidden(false,false);
         var palette=CurrentPalette;
         OverrideUserInterfaceStyle=palette.InterfaceStyle;
+        // The bars belong to the navigation controller. Without this a dark page keeps light bars, and the other way round.
+        if(NavigationController is {} container) container.OverrideUserInterfaceStyle=palette.InterfaceStyle;
         View!.BackgroundColor=palette.Background;
         TableView.BackgroundColor=palette.Background;
         TableView.SeparatorStyle=UITableViewCellSeparatorStyle.None;
@@ -142,6 +149,20 @@ partial class Reader : UITableViewController
         UI.Layout(TableView);
         TableView.AccessibilityIdentifier="reader.paragraphs";
         Arrange();
+        bookmarkRotor??=new UIAccessibilityCustomRotor("本章书签",predicate=>{
+            int origin=row,c=chapter;
+            if(predicate.CurrentItem?.TargetElement is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} at) {origin=at.Row;c=at.Section;}
+            var rows=marked.Where(m=>m.Chapter==c).Select(m=>m.Row);
+            int i=predicate.SearchDirection==UIAccessibilityCustomRotorDirection.Next
+                ?rows.Where(n=>n>origin).DefaultIfEmpty(-1).Min()
+                :rows.Where(n=>n<origin).DefaultIfEmpty(-1).Max();
+            if(i<0 || i>=book.Chapters[c].Paragraphs.Length) return null;
+            var path=NSIndexPath.FromRowSection(i,c);
+            TableView.ScrollToRow(path,UITableViewScrollPosition.Top,false);
+            TableView.LayoutIfNeeded();
+            return TableView.CellAt(path) is {} target ? new UIAccessibilityCustomRotorItemResult(target,null) : null;
+        });
+        TableView.SetAccessibilityCustomRotors([bookmarkRotor]);
         TableView.RowHeight=UITableView.AutomaticDimension;
         TableView.PagingEnabled=false;
         UpdatePage();
@@ -150,6 +171,8 @@ partial class Reader : UITableViewController
     void UpdatePage()
     {
         Title=book.Title;
+        readingFont=null;
+        spoken=null;
         marked.Clear();
         foreach(var m in Db.Marks(book.Id)) marked.Add((m.Chapter,m.Row));
         ready.Clear();
@@ -174,9 +197,9 @@ partial class Reader : UITableViewController
         UpdateReadingClock();
         if(openedAt==0) {
             openedAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            Db.MarkOpened(book.Id,openedAt);
+            Persist(db=>db.MarkOpened(book.Id,openedAt));
         }
-        Save(row,true);
+        SavePlace();
         Reveal(!IsPlayingThisBook,focusParagraph:resumedAudio);
         lastReadingY=TableView.ContentOffset.Y;
         Nearby(chapter);
@@ -199,6 +222,8 @@ partial class Reader : UITableViewController
             RecordTime();
             CancelPendingFocus();
             userDragging=false;
+            // VoiceOver and Switch Control move the place without scrolling by hand. The app may never return from here.
+            if(commitReadingPosition && !speaking && !needsForegroundReveal) Save(row,true);
             if(speaking) needsForegroundReveal=true;
         }));
         observers.Add(UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>{
@@ -215,10 +240,11 @@ partial class Reader : UITableViewController
             bar.ScrollEdgeAppearance=savedToolbarEdge;
             savedToolbarStyle=savedToolbarEdge=null;
         }
+        if(NavigationController is {} container) container.OverrideUserInterfaceStyle=UIUserInterfaceStyle.Unspecified;
         if(speaking) needsForegroundReveal=true;
         if(commitReadingPosition && !speaking && !needsForegroundReveal) {
             Save(row,true);
-            if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Db.RecordHistory(book,chapter,row,openedAt);
+            if(Math.Abs(TableView.ContentOffset.Y-lastReadingY)>1) Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
         }
         commitReadingPosition=false;
         State.MagicTap=null;
@@ -282,14 +308,19 @@ partial class Reader : UITableViewController
     }
     void RecordTime()
     {
-        if (started!=0) Db.Count(book.Id,(Environment.TickCount64-started)/1000);
+        if (started!=0) Persist(db=>db.Count(book.Id,(Environment.TickCount64-started)/1000));
         started=0;
     }
     void Save(int n,bool force=false)
     {
         if (n<0 || n>=Lines.Length || (n==row && !force)) return;
         if(n!=row) offset=0;
-        row=n; Db.Move(book.Id,chapter,n);
+        row=n; Persist(db=>db.Move(book.Id,chapter,n));
+    }
+    // Opening a book is not progress. If it were saved, this device would win over newer reading elsewhere at the next sync.
+    void SavePlace()
+    {
+        if(Db.ShelfPosition(book.Id) is not {} saved || saved.Chapter!=chapter || saved.Row!=row) Save(row,true);
     }
     double dragStart;
     bool userDragging;
@@ -297,6 +328,7 @@ partial class Reader : UITableViewController
     public void BeginDrag(UIScrollView view)
     {
         dragStart=view.ContentOffset.Y;
+        turning=false;
         userDragging=active && !needsForegroundReveal && !IsPlayingThisBook;
     }
     [Export("scrollViewWillEndDragging:withVelocity:targetContentOffset:")]
@@ -332,7 +364,7 @@ partial class Reader : UITableViewController
             TableView.IndexPathsForVisibleRows is {Length:>0} paths) {
             var first=paths.OrderBy(p=>p.Section).ThenBy(p=>p.Row).First();
             SelectPosition(first.Section,first.Row);
-            Db.RecordHistory(book,chapter,row,openedAt);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
         }
     }
 
@@ -428,28 +460,20 @@ partial class Reader : UITableViewController
         var palette=CurrentPalette;
         if(!ready.Contains(c)) {
             var stub=table.DequeueReusableCell("load")??new UITableViewCell(UITableViewCellStyle.Default,"load");
-            string label=failed.Contains(c)?"加载失败，轻点重试":"正在加载章节";
+            bool retry=failed.Contains(c);
+            string label=retry?"加载失败，重新加载":"正在加载章节";
             var sc=UI.Text(label);
             sc.TextProperties.Color=palette.Muted;
             stub.ContentConfiguration=sc;
             stub.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
             stub.IsAccessibilityElement=true;
             stub.AccessibilityLabel=label;
-            stub.AccessibilityTraits=UIAccessibilityTrait.Button;
+            stub.AccessibilityTraits=retry?UIAccessibilityTrait.Button:UIAccessibilityTrait.StaticText|UIAccessibilityTrait.UpdatesFrequently;
             return stub;
         }
         var cell=table.DequeueReusableCell("paragraph")??new UITableViewCell(UITableViewCellStyle.Default,"paragraph");
         var text=book.Chapters[c].Paragraphs[n];
-        var font=Screens.Option("font",3) switch {
-            1=>UIFont.PreferredTitle3 ?? UI.BodyFont,2=>UIFont.PreferredTitle2 ?? UI.BodyFont,_=>UI.BodyFont
-        };
-        var style=new NSMutableParagraphStyle {LineHeightMultiple=1.48f,LineBreakMode=UILineBreakMode.WordWrap};
-        var content=UI.Text(text);
-        content.AttributedText=new NSAttributedString(text,new UIStringAttributes {
-            Font=font,ForegroundColor=palette.Ink,ParagraphStyle=style
-        });
-        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(11,UI.Large?12:22,11,UI.Large?12:22);
-        cell.ContentConfiguration=content;
+        cell.ContentConfiguration=ParagraphContent(c,n);
         cell.BackgroundConfiguration=UIBackgroundConfiguration.ClearConfiguration;
         cell.PreservesSuperviewLayoutMargins=true;
         cell.IsAccessibilityElement=true;
@@ -457,8 +481,64 @@ partial class Reader : UITableViewController
         cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
         cell.AccessibilityLabel=text;
         cell.AccessibilityHint=null;
+        cell.SetResponds(true);
         Configure(cell,c,n);
         return cell;
+    }
+    UIListContentConfiguration ParagraphContent(int c,int n)
+    {
+        var palette=CurrentPalette;
+        var text=book.Chapters[c].Paragraphs[n];
+        var styled=new NSMutableAttributedString(text,new UIStringAttributes {
+            Font=readingFont??=Screens.ReadingFont(),ForegroundColor=palette.Ink,
+            ParagraphStyle=new NSMutableParagraphStyle {LineHeightMultiple=Screens.LineSpacing,LineBreakMode=UILineBreakMode.WordWrap}
+        });
+        if(spoken is {} now && now.Chapter==c && now.Row==n && now.End>now.Start && now.End<=text.Length)
+            styled.AddAttributes(new UIStringAttributes {ForegroundColor=palette.Ink,BackgroundColor=palette.Spoken},
+                new NSRange(now.Start,now.End-now.Start));
+        var content=UI.Text(text);
+        content.AttributedText=styled;
+        // The font already follows Dynamic Type and the reader's own scale. Reflow rebuilds it when either changes.
+        content.TextProperties.AdjustsFontForContentSizeCategory=false;
+        int side=UI.Large?12:22;
+        content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(11,side,11,side);
+        return content;
+    }
+    (int Chapter,int Row,int Start,int End)? spoken;
+    // Follow the voice sentence by sentence. Labels and VoiceOver focus stay as they are, only the look changes.
+    void UpdateSpoken()
+    {
+        var player=AudioPlayer.Shared;
+        (int Chapter,int Row,int Start,int End)? now=null;
+        if(active && speaking && player.Chapter<book.Chapters.Length && ready.Contains(player.Chapter)) {
+            var lines=book.Chapters[player.Chapter].Paragraphs;
+            if(player.Row<lines.Length) {
+                var (start,end)=ReadingNavigation.SentenceRange(lines[player.Row],player.Offset);
+                now=(player.Chapter,player.Row,start,end);
+            }
+        }
+        if(now==spoken) return;
+        var before=spoken;
+        spoken=now;
+        void Paint((int Chapter,int Row,int Start,int End)? place) {
+            if(place is {} at && ready.Contains(at.Chapter) && at.Row<book.Chapters[at.Chapter].Paragraphs.Length &&
+                TableView.CellAt(NSIndexPath.FromRowSection(at.Row,at.Chapter)) is {} cell)
+                cell.ContentConfiguration=ParagraphContent(at.Chapter,at.Row);
+        }
+        Paint(before);
+        Paint(now);
+        if(now is {} current) KeepSpokenVisible(current.Chapter,current.Row,current.Start);
+    }
+    // A paragraph can be taller than the screen at large sizes, so the spoken sentence may leave it.
+    void KeepSpokenVisible(int c,int n,int start)
+    {
+        if(!IsPlayingThisBook || needsForegroundReveal || userDragging || UIAccessibility.IsVoiceOverRunning) return;
+        var inset=TableView.AdjustedContentInset;
+        double height=TableView.Bounds.Height-inset.Top-inset.Bottom,top=TableView.ContentOffset.Y+inset.Top;
+        var rect=TableView.RectForRowAtIndexPath(NSIndexPath.FromRowSection(n,c));
+        if(rect.Height<height*.8) return;
+        double y=rect.Y+rect.Height*start/Math.Max(1,book.Chapters[c].Paragraphs[n].Length);
+        if(y<top || y>top+height*.75) ScrollTo(y-height*.2,animated:UI.Animate);
     }
     void Configure(UITableViewCell cell,int c,int n)
     {
@@ -487,21 +567,40 @@ partial class Reader : UITableViewController
         if(marked.Contains((c,n))){Db.Remove(book.Id,mark);marked.Remove((c,n));}
         else {Db.Add(book.Id,mark);marked.Add((c,n));}
         if(TableView.CellAt(NSIndexPath.FromRowSection(n,c)) is {} cell) Configure(cell,c,n);
-        UI.Say(marked.Contains((c,n))?"已添加书签":"已删除书签");
+        UI.Report(marked.Contains((c,n))?"已添加书签":"已删除书签");
     }
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,false);
-        if(IsPlayingThisBook) Pause();
         int n=path.Row,c=path.Section;
-        if(!ready.Contains(c)) {Change(c,0);return;}
-        SelectPosition(c,n,true);
-        Db.RecordHistory(book,chapter,row,openedAt);
-        var alert=UIAlertController.Create($"第 {n+1} 段",null,UIAlertControllerStyle.Alert);
-        alert.AddAction(UIAlertAction.Create(marked.Contains((c,n))?"删除书签":"添加书签",UIAlertActionStyle.Default,_=>Bookmark(c,n)));
-        alert.AddAction(UIAlertAction.Create("从本段朗读",UIAlertActionStyle.Default,_=>Start(n)));
-        alert.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
-        PresentViewController(alert,UI.Animate,null);
+        if(!ready.Contains(c)) {
+            // Retry in place while listening, so the voice does not jump to that chapter.
+            if(IsPlayingThisBook) {failed.Remove(c);Warm(c);} else Change(c,0);
+            return;
+        }
+        // Looking at the choices does not interrupt listening. Only a choice does.
+        if(!IsPlayingThisBook) {
+            SelectPosition(c,n,true);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
+        }
+        var sheet=UIAlertController.Create($"第 {n+1} 段",null,UIAlertControllerStyle.ActionSheet);
+        sheet.AddAction(UIAlertAction.Create(marked.Contains((c,n))?"删除书签":"添加书签",UIAlertActionStyle.Default,_=>Bookmark(c,n)));
+        sheet.AddAction(UIAlertAction.Create("从本段朗读",UIAlertActionStyle.Default,_=>StartAt(c,n)));
+        sheet.AddAction(UIAlertAction.Create("取消",UIAlertActionStyle.Cancel,null));
+        if(sheet.PopoverPresentationController is {} popover && table.CellAt(path) is {} source) {
+            popover.SourceView=source;
+            popover.SourceRect=source.Bounds;
+        }
+        PresentViewController(sheet,UI.Animate,null);
+    }
+    void StartAt(int c,int n)
+    {
+        if(!active || !ready.Contains(c)) return;
+        chapter=c;
+        row=n;
+        offset=0;
+        SyncChapterButtons();
+        Start(n);
     }
     void OpenBookSearch()
     {
@@ -515,7 +614,7 @@ partial class Reader : UITableViewController
         CancelChapterAnnounce();
         bool wasPlaying=IsPlayingThisBook;
         if(wasPlaying) Pause();
-        if(loading is {} prev) { loading=null; requestedChapter=null; NavigationItem.Prompt=null; prev.Cancel(); }
+        if(loading is {} prev) { loading=null; requestedChapter=null; prev.Cancel(); }
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         loading=task;
         try {
@@ -525,7 +624,7 @@ partial class Reader : UITableViewController
             SelectPosition(targetChapter,clampedRow,true);
             offset=Math.Clamp(targetOffset,0,Math.Max(0,Lines[row].Length-1));
             AudioPlayer.Shared.SelectLocation(book,chapter,row,offset);
-            Db.RecordHistory(book,chapter,row,openedAt);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             SyncChapterButtons();
             Reveal(true,focusParagraph:true);
             UI.Haptic();
@@ -554,12 +653,13 @@ partial class Reader : UITableViewController
             if(IsPlayingThisBook) Pause();
             SelectPosition(chapter,target-1,true);
             AudioPlayer.Shared.SyncPosition(book,chapter,row,0);
-            Db.RecordHistory(book,chapter,row,openedAt);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             Reveal(true);
         })));
         items.Add(Item("查看书签","bookmark",()=>this.Push(Screens.Marks(book,Choose))));
         items.Add(Item(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",
             marked.Contains((chapter,selected))?"bookmark.slash":"bookmark.fill",()=>Bookmark(chapter,selected)));
+        items.Add(DistanceMenu());
         items.Add(Item("阅读与听书设置","textformat.size",()=>this.Push(Screens.Preferences())));
         if(speaking) items.Add(Item("停止朗读","stop.circle",Stop,destructive:true));
         return items.ToArray();
@@ -570,13 +670,12 @@ partial class Reader : UITableViewController
         CancelPendingFocus();
         CancelChapterAnnounce();
         if(c<0 || c>=book.Chapters.Length) {
-            UI.Say(c<0?"已是第一章":"已是最后一章");
+            UI.Report(c<0?"已是第一章":"已是最后一章");
             return;
         }
         if(loading is {} prevLoad) {
             loading=null;
             requestedChapter=null;
-            NavigationItem.Prompt=null;
             prevLoad.Cancel();
         }
         if(IsPlayingThisBook || listening) {
@@ -588,13 +687,13 @@ partial class Reader : UITableViewController
         loading=task;
         requestedChapter=c;
         SyncChapterButtons();
+        using var notice=ready.Contains(c)?null:new BusyNotice(this,"正在加载章节");
         try {
-            if (book.Source!="" && book.Chapters[c].Paragraphs.Length==0) {NavigationItem.Prompt="正在加载章节";UI.Say("正在加载章节");}
             await LoadSection(c,task.Token);
             if(!active || task.IsCancellationRequested || loading!=task) return;
             SelectPosition(c,n,true);
             AudioPlayer.Shared.SelectLocation(book,chapter,row);
-            Db.RecordHistory(book,chapter,row,openedAt);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             SyncChapterButtons();
             // Keep VoiceOver focus on toolbar Next/Previous buttons when triggered from toolbar.
             Reveal(focusContent,alignTop:true);
@@ -603,14 +702,13 @@ partial class Reader : UITableViewController
                 AnnounceChapterSwitch(chapter);
             }
         } catch(OperationCanceledException) {
-            if(active && loading==task) UI.Say("加载章节超时，请重试");
+            if(active && loading==task) UI.Report("加载章节超时，请重试");
         } catch(Exception ex) {
             if(active && loading==task) this.Notice("未能切换章节",ex.Message);
         } finally {
             if(loading==task) {
                 loading=null;
                 requestedChapter=null;
-                NavigationItem.Prompt=null;
                 SyncChapterButtons();
             }
         }

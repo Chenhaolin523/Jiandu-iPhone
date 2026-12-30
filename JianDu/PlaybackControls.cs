@@ -21,27 +21,25 @@ sealed class AdjustableButton : UIButton
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
         isPrimary=primary;
-        var cfg=primary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration;
+        var cfg=primary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.PlainButtonConfiguration;
         cfg.CornerStyle=UIButtonConfigurationCornerStyle.Capsule;
         cfg.ContentInsets=new NSDirectionalEdgeInsets(8,12,8,12);
         cfg.ImagePadding=5;
         if(primary) {
             cfg.BaseBackgroundColor=UIColor.FromRGB(0,86,179);
             cfg.BaseForegroundColor=UIColor.White;
-        } else {
-            cfg.BaseForegroundColor=UIColor.Label;
         }
         Configuration=cfg;
         ShowsLargeContentViewer=true;
         AddInteraction(new UILargeContentViewerInteraction(null));
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.Adjustable;
-        WidthAnchor.ConstraintGreaterThanOrEqualTo(primary?44:58).Active=true;
+        WidthAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
         HeightAnchor.ConstraintGreaterThanOrEqualTo(44).Active=true;
     }
     public void SetPillContent(string title,string? symbol=null)
     {
-        var cfg=Configuration ?? (isPrimary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.GrayButtonConfiguration);
+        var cfg=Configuration ?? (isPrimary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.PlainButtonConfiguration);
         pillTitle=title;
         pillSymbol=symbol;
         bool iconOnly=isPrimary && compact && symbol!=null;
@@ -58,6 +56,19 @@ sealed class AdjustableButton : UIButton
         }
         AccessibilityLabel=title;
         LargeContentTitle=title;
+    }
+    // An icon with a spoken name and a value that says how far one tap goes.
+    public void SetIcon(string symbol,string label,string value)
+    {
+        var cfg=Configuration ?? UIButtonConfiguration.PlainButtonConfiguration;
+        cfg.Title=null;
+        cfg.Image=UIImage.GetSystemImage(symbol);
+        cfg.ContentInsets=new NSDirectionalEdgeInsets(6,6,6,6);
+        Configuration=cfg;
+        AccessibilityLabel=label;
+        AccessibilityValue=value;
+        LargeContentTitle=label+"，"+value;
+        LargeContentImage=cfg.Image;
     }
     public override void AccessibilityIncrement()=>Adjust?.Invoke(true);
     public override void AccessibilityDecrement()=>Adjust?.Invoke(false);
@@ -79,10 +90,9 @@ sealed class ReadingTable : UITableView
 
 partial class Reader
 {
-    readonly AdjustableButton playButton=new(primary:true),distanceButton=new();
-    readonly UIBarButtonItem distance;
+    readonly AdjustableButton playButton=new(primary:true),backButton=new(),forwardButton=new();
+    readonly UIBarButtonItem rewind,fastForward;
     static readonly string[] Choices=["15 秒","30 秒","60 秒","按句子","按段落","按章节","按书签"];
-    static readonly string[] Short=["15秒","30秒","60秒","句子","段落","章节","书签"];
     Jump Unit=>(Jump)Screens.Option("jump",Choices.Length);
     int offset;
     void SetPlayTitle(string title)
@@ -117,12 +127,14 @@ partial class Reader
         playButton.AddGestureRecognizer(swipeUp);
         playButton.AddGestureRecognizer(swipeDown);
         playButton.AccessibilityIdentifier="reader.speech";
-        playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
-        distanceButton.AccessibilityIdentifier="reader.jump";
-        distanceButton.AccessibilityHint="上下轻扫调整，轻点两下选择距离或跳转";
-        distanceButton.Adjust=forward=>SetDistance((int)Unit+(forward?1:-1));
-        distanceButton.MagicTap=PerformMagicTap;
-        distanceButton.ShowsMenuAsPrimaryAction=true;
+        playButton.AccessibilityHint="调整数值可快进或快退";
+        foreach(var (button,forward) in new[]{(backButton,false),(forwardButton,true)}) {
+            button.AccessibilityIdentifier=forward?"reader.forward":"reader.back";
+            button.AccessibilityHint="调整数值可更改距离";
+            button.Adjust=up=>SetDistance((int)Unit+(up?1:-1));
+            button.MagicTap=PerformMagicTap;
+            button.TouchUpInside+=(_,_)=>Seek(forward);
+        }
         RefreshDistance();
     }
     void Haptic()=>UI.Haptic();
@@ -135,24 +147,18 @@ partial class Reader
     }
     void RefreshDistance()
     {
-        int index=(int)Unit;
-        string label=(Unit.Seconds()>0?"约 ":"")+Choices[index];
-        distanceButton.SetPillContent(Short[index]);
-        distanceButton.LargeContentTitle="快进/快退距离，"+label;
-        distanceButton.AccessibilityLabel="快进/快退距离";
-        distanceButton.AccessibilityValue=label;
-        var choices=Choices.Select((name,i)=>{
-            var choice=UIAction.Create(name,null,null,_=>SetDistance(i));
-            choice.State=index==i?UIMenuElementState.On:UIMenuElementState.Off;
-            return choice;
-        }).ToArray();
-        distanceButton.Menu=UIMenu.Create("快进/快退距离",new UIMenuElement[]{
-            UIAction.Create("快退 · "+label,UIImage.GetSystemImage("gobackward"),null,_=>Seek(false)),
-            UIAction.Create("快进 · "+label,UIImage.GetSystemImage("goforward"),null,_=>Seek(true)),
-            UIMenu.Create("",null,UIMenuIdentifier.None,UIMenuOptions.DisplayInline,choices)
-        });
+        int seconds=Unit.Seconds();
+        string value=(seconds>0?"约 ":"")+Choices[(int)Unit];
+        backButton.SetIcon(seconds>0?$"gobackward.{seconds}":"backward.fill","快退",value);
+        forwardButton.SetIcon(seconds>0?$"goforward.{seconds}":"forward.fill","快进",value);
         AudioPlayer.Shared.UpdateRemoteDistance();
     }
+    UIMenu DistanceMenu()=>UIMenu.Create("快进和快退距离",UIImage.GetSystemImage("arrow.left.and.right"),UIMenuIdentifier.None,(UIMenuOptions)0,
+        Choices.Select((name,i)=>{
+            var choice=UIAction.Create(name,null,null,_=>SetDistance(i));
+            choice.State=(int)Unit==i?UIMenuElementState.On:UIMenuElementState.Off;
+            return choice;
+        }).ToArray());
     async void Seek(bool forward)
     {
         if(!active || loading!=null) return;
@@ -173,7 +179,7 @@ partial class Reader
                 unit==Jump.Bookmark?Db.Marks(book.Id):[],AudioPlayer.Shared.EstimatedRate,task.Token);
             if(target is not {} to) {
                 string edge=unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首";
-                BeginInvokeOnMainThread(()=>UI.Say(edge));
+                BeginInvokeOnMainThread(()=>UI.Report(edge));
                 return;
             }
             await Load(to.Chapter);
@@ -182,7 +188,7 @@ partial class Reader
             SelectPosition(to.Chapter,to.Row,true);
             offset=to.Offset;
             AudioPlayer.Shared.SyncPosition(book,chapter,row,offset);
-            Db.RecordHistory(book,chapter,row,openedAt);
+            Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             Reveal(false);
             Haptic();
             string sentence=ReadingNavigation.SentenceAt(Lines[row],offset);
@@ -195,7 +201,7 @@ partial class Reader
         } catch(Exception ex) {
             if(loading!=task) return;
             if(active && !task.IsCancellationRequested) this.Notice("无法跳转",ex.Message);
-            else if(active) BeginInvokeOnMainThread(()=>UI.Say("跳转已超时"));
+            else if(active) BeginInvokeOnMainThread(()=>UI.Report("跳转已超时"));
         } finally {
             if(loading==task) loading=null;
         }

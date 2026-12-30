@@ -13,10 +13,12 @@ partial class Reader
     {
         AudioPlayer.Shared.StateChanged+=OnAudioStateChanged;
         AudioPlayer.Shared.PositionChanged+=OnAudioPositionChanged;
+        AudioPlayer.Shared.SentenceChanged+=UpdateSpoken;
         bool resumed=ApplyAudioCursor(ExpectedAudioCursor());
         needsForegroundReveal=false;
         SyncPlayButton();
         SyncChapterButtons();
+        UpdateSpoken();
         return resumed && (speaking || offset>0);
     }
     Cursor ExpectedAudioCursor()
@@ -43,11 +45,13 @@ partial class Reader
     {
         AudioPlayer.Shared.StateChanged-=OnAudioStateChanged;
         AudioPlayer.Shared.PositionChanged-=OnAudioPositionChanged;
+        AudioPlayer.Shared.SentenceChanged-=UpdateSpoken;
     }
     void OnAudioStateChanged()=>BeginInvokeOnMainThread(()=>{
         if(!active) return;
         SyncPlayButton();
         SyncChapterButtons();
+        UpdateSpoken();
     });
     void OnAudioPositionChanged(Book activeBook,int c,int r,int _) =>BeginInvokeOnMainThread(()=>{
         if(!active || activeBook.Id!=book.Id) return;
@@ -60,6 +64,7 @@ partial class Reader
         // Get the live offset instead of replaying a value queued at the start of the paragraph.
         if(!ApplyAudioCursor(new(c,r))) return;
         SyncChapterButtons();
+        UpdateSpoken();
         if(!needsForegroundReveal) Reveal(false);
     });
     void SyncFromAudioOnForeground()
@@ -122,7 +127,7 @@ partial class Reader
         CancelPendingFocus();
         n=Math.Clamp(n,0,Lines.Length-1);
         Save(n,force:true);
-        Db.RecordHistory(book,chapter,n,openedAt);
+        Persist(db=>db.RecordHistory(book,chapter,n,openedAt));
         AudioPlayer.Shared.Start(book,chapter,n,offset);
         SyncPlayButton();
     }

@@ -9,6 +9,8 @@
     <ApplicationVersion>1</ApplicationVersion>
     <Nullable>enable</Nullable>
     <DefineConstants Condition="'$(LayoutReview)' == 'true'">$(DefineConstants);READBOX_PREVIEW</DefineConstants>
+    <!-- Trial of the system mini player on iOS 26. Off until it has been checked on an iOS 26 simulator. -->
+    <DefineConstants Condition="'$(TabAccessory)' == 'true'">$(DefineConstants);READBOX_TAB_ACCESSORY</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>

@@ -18,21 +18,23 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     SearchScope activeScope;
     string query;
     string filter="";
-    bool searching;
+    bool searching,stopped;
     bool hasSearched;
     bool autoFocused,runOnAppear;
     int finished;
     long lastUiRefresh;
     int refreshScheduled;
+    // Hits already turned into rows. While a search runs, results only ever grow at the end.
+    int consumed;
+    HashSet<string> shelfIds=[];
     CancellationTokenSource? activeTask;
 
     sealed class Section(string? title,bool isHistory=false)
     {
-        public string? Title {get;}=title;
+        public string? Title {get;set;}=title;
         public bool IsHistory {get;}=isHistory;
-        public List<RowItem> Rows {get;}=[];
+        public List<ListRow> Rows {get;}=[];
     }
-    record RowItem(string Name,string? Detail,Action? Run,Page.Option[]? Options=null,string? Symbol=null,bool Loading=false,Func<bool,string?>? Adjust=null,string? Hint=null,bool ShowDisclosure=true);
     readonly List<Section> sections=[];
 
     public OnlineSearchPage(string title,Source[] sources,string initialTerm,string? category,Entry? previous,SearchScope initialScope,bool runImmediately,bool keepHistory=false)
@@ -76,7 +78,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public override bool AccessibilityPerformEscape()
     {
         searchBar?.ResignFirstResponder();
-        activeTask?.Cancel();
+        StopSearch();
         NavigationController?.PopViewController(UI.Animate);
         return true;
     }
@@ -111,8 +113,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public override void ViewDidDisappear(bool animated)
     {
         base.ViewDidDisappear(animated);
-        if(IsMovingFromParentViewController || NavigationController?.TopViewController!=this)
-            activeTask?.Cancel();
+        if(IsMovingFromParentViewController || NavigationController?.TopViewController!=this) StopSearch();
     }
 
     [Export("searchBar:textDidChange:")]
@@ -143,7 +144,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     public void CancelButtonClicked(UISearchBar bar)
     {
         bar.ResignFirstResponder();
-        activeTask?.Cancel();
+        StopSearch();
         NavigationController?.PopViewController(UI.Animate);
     }
 
@@ -169,6 +170,12 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         },destructive:true);
     }
 
+    // Ends a search on purpose, so it is not reported as a timeout.
+    void StopSearch()
+    {
+        stopped=true;
+        activeTask?.Cancel();
+    }
     void ScheduleRefresh(CancellationToken token)
     {
         long now=Environment.TickCount64;
@@ -177,7 +184,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         BeginInvokeOnMainThread(()=>{
             Volatile.Write(ref lastUiRefresh,Environment.TickCount64);
             Interlocked.Exchange(ref refreshScheduled,0);
-            if(!token.IsCancellationRequested && searching && NavigationController?.TopViewController==this) Rebuild();
+            if(!token.IsCancellationRequested && searching && NavigationController?.TopViewController==this) AppendResults();
         });
     }
 
@@ -186,6 +193,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         activeTask?.Cancel();
         using var task=new CancellationTokenSource(TimeSpan.FromSeconds(45));
         activeTask=task;
+        stopped=false;
         var ct=task.Token;
 
         query=term;
@@ -244,117 +252,175 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             UI.SuccessHaptic();
             UI.Say($"搜索完成，共 {matched} 条结果");
         } catch(OperationCanceledException) {
-            if(activeTask==task && !ct.IsCancellationRequested) UI.Say("搜索已取消");
+            if(activeTask==task && !stopped) UI.Report("搜索超时，已保留找到的结果");
         } catch(Exception ex) {
             if(activeTask==task && !ct.IsCancellationRequested) this.Notice("搜索未完成",ex.Message);
         } finally {
             if(activeTask==task) {
                 activeTask=null;
                 searching=false;
-                Rebuild();
+                FinishResults();
             }
         }
     }
 
+    // Section 0 holds progress or the result controls, section 1 the results. Both exist from the first moment of
+    // a search, so streaming and finishing never replace the rows that VoiceOver, a finger or a switch is on.
     void Rebuild()
     {
         sections.Clear();
-        void AddHeader(string title)=>sections.Add(new Section(title));
-        void AddRow(RowItem row) {
-            if(sections.Count==0) sections.Add(new Section(null));
-            sections[^1].Rows.Add(row);
-        }
-
+        consumed=0;
+        shelfIds=Db.ShelfIds();
         if(!hasSearched) {
-            if(keepHistory) {
-                var history=Db.SearchHistory(HistoryScope);
-                if(history.Count>0) {
-                    sections.Add(new Section("搜索历史",isHistory:true));
-                    foreach(var item in history) {
-                        string term=item;
-                        AddRow(new RowItem(
-                            term,
-                            null,
-                            ()=>RunHistoryTerm(term),
-                            Options:[new Page.Option("删除",()=>DeleteHistoryTerm(term),Destructive:true)],
-                            Symbol:"clock.arrow.circlepath",
-                            ShowDisclosure:false));
-                    }
+            var history=keepHistory?Db.SearchHistory(HistoryScope):[];
+            if(history.Count>0) {
+                var section=new Section("搜索历史",isHistory:true);
+                sections.Add(section);
+                foreach(var item in history) {
+                    string term=item;
+                    section.Rows.Add(new(term,null,()=>RunHistoryTerm(term)) {
+                        Options=[new("删除",()=>DeleteHistoryTerm(term),true,"trash")],
+                        Symbol="clock.arrow.circlepath",QuietSymbol=true,Disclosure=false
+                    });
                 }
             }
             TableView.ReloadData();
             return;
         }
-
-        Result[] books;
-        string[] errors;
-        lock(syncLock) { books=liveBooks.ToArray(); errors=liveErrors.ToArray(); }
-        var scoped=books.Where(b=>b.Matches(query,activeScope)).ToArray();
-        var shown=scoped.Where(b=>(b.Source.Name+b.Author+b.Name).Contains(filter,StringComparison.OrdinalIgnoreCase)).ToArray();
-
-        if(searching) {
-            AddHeader(string.IsNullOrEmpty(query)?"正在加载发现内容":$"正在搜索「{query}」");
-            AddRow(new RowItem("正在搜索中",$"已完成 {Volatile.Read(ref finished)} / {sources.Length} 个书源，已找到 {shown.Length} 条",null,Loading:true));
-        } else {
-            if(categoryUrl==null && !string.IsNullOrEmpty(query)) {
-                AddRow(new RowItem("搜索范围",Screens.ScopeLabel(activeScope),()=>this.Push(new Page("搜索范围",sp=>{
-                    for(int i=0;i<Screens.ScopeLabels.Length;i++) {
-                        int n=i;
-                        sp.Add(Screens.ScopeLabels[n],()=>{activeScope=(SearchScope)n;UpdateSearchPlaceholder();sp.Back();},selected:n==(int)activeScope);
-                    }
-                })),Symbol:"line.3.horizontal.decrease.circle",Adjust:up=>{
-                    int next=Math.Clamp((int)activeScope+(up?1:-1),0,Screens.ScopeLabels.Length-1);
-                    if(next==(int)activeScope) return null;
-                    activeScope=(SearchScope)next;
-                    UpdateSearchPlaceholder();
-                    UI.Haptic();
-                    BeginInvokeOnMainThread(Rebuild);
-                    return Screens.ScopeLabels[next];
-                },Hint:"上下轻扫切换全部、按书名或按作者"));
-            }
-            AddRow(new RowItem("筛选结果",filter==""?"按书源或作者筛选":filter,
-                ()=>this.Input("筛选结果","按书源或作者筛选",filter,v=>{filter=v;Rebuild();}),Symbol:"line.3.horizontal.decrease"));
-            if(errors.Length>0) AddRow(new RowItem($"{errors.Length} 个书源未完成","轻点查看失败原因",()=>this.Push(new Page("书源提示",r=>{
-                foreach(var e in errors) r.Add(e);
-            })),Symbol:"exclamationmark.triangle"));
-            string scopeSuffix=activeScope==SearchScope.All?"":$"，范围：{Screens.ScopeLabel(activeScope)}";
-            AddHeader($"共 {shown.Length} 条结果{scopeSuffix}");
-            if(shown.Length==0 && books.Length>0 && activeScope!=SearchScope.All)
-                AddRow(new RowItem("当前搜索范围下无匹配结果",$"已有 {books.Length} 条总结果，轻点切换为「全部」查看",()=>{activeScope=SearchScope.All;UpdateSearchPlaceholder();Rebuild();},Symbol:"arrow.counterclockwise"));
-        }
-
-        var shelfIds=Db.ShelfIds();
-        foreach(var hit in shown) {
-            var currentHit=hit;
-            string bookId=Book.Key(currentHit.Link);
-            bool inShelf=shelfIds.Contains(bookId);
-            string authorText=string.IsNullOrWhiteSpace(currentHit.Author)?"作者未知":currentHit.Author;
-            string introText=string.IsNullOrWhiteSpace(currentHit.Intro)?"无":Screens.TrimIntro(currentHit.Intro);
-            string status=inShelf?"已在书架 · ":"";
-            string desc=$"{status}{authorText} · {currentHit.Source.Name}\n简介：{introText}";
-            var options=new Page.Option[] {
-                inShelf
-                    ? new("从书架移除",()=>RemoveResultFromShelf(bookId,currentHit.Name),Destructive:true)
-                    : new("加入书架",()=>AddResultToShelf(currentHit)),
-                new("查看详情",()=>OpenOnlineDetail(currentHit))
-            };
-            AddRow(new RowItem(currentHit.Name,desc,()=>OpenOnlineDetail(currentHit),Options:options,Symbol:"book.closed"));
-        }
+        sections.Add(new Section(null));
+        sections.Add(new Section(null));
+        sections[1].Rows.AddRange(NewResults());
+        FillControls();
         TableView.ReloadData();
+    }
+    bool Shown(Result b)=>b.Matches(query,activeScope) &&
+        (b.Source.Name+b.Author+b.Name).Contains(filter,StringComparison.OrdinalIgnoreCase);
+    ListRow[] NewResults()
+    {
+        Result[] fresh;
+        lock(syncLock) {
+            fresh=liveBooks.Skip(consumed).ToArray();
+            consumed=liveBooks.Count;
+        }
+        return fresh.Where(Shown).Select(ResultRow).ToArray();
+    }
+    // Reading the counts also makes the table finish a pending reload before rows are inserted.
+    bool InStep=>View?.Window!=null && sections.Count==2 && TableView.NumberOfSections()==2 &&
+        TableView.NumberOfRowsInSection(1)==sections[1].Rows.Count;
+    void AppendResults()
+    {
+        if(!InStep) { Rebuild(); return; }
+        var rows=NewResults();
+        int start=sections[1].Rows.Count;
+        sections[1].Rows.AddRange(rows);
+        if(rows.Length>0) UIView.PerformWithoutAnimation(()=>TableView.InsertRows(
+            Enumerable.Range(start,rows.Length).Select(i=>NSIndexPath.FromRowSection(i,1)).ToArray(),UITableViewRowAnimation.None));
+        FillControls();
+        if(searching) ShowControls();
+        UpdateHeader();
+    }
+    void ShowControls()
+    {
+        var rows=sections[0].Rows;
+        for(int i=0;i<rows.Count;i++)
+            if(TableView.CellAt(NSIndexPath.FromRowSection(i,0)) is ListCell cell) cell.Show(rows[i],TableView,null,Run);
+    }
+    void FinishResults()
+    {
+        if(!InStep) { Rebuild(); return; }
+        AppendResults();
+        UIView.PerformWithoutAnimation(()=>TableView.ReloadSections(NSIndexSet.FromIndex(0),UITableViewRowAnimation.None));
+    }
+    void UpdateHeader()
+    {
+        if(TableView.GetHeaderView(1) is SectionHeaderView header) header.Configure(sections[1].Title??"","search.header.1",1);
+    }
+    void FillControls()
+    {
+        string[] errors;
+        int total;
+        lock(syncLock) { errors=liveErrors.ToArray(); total=liveBooks.Count; }
+        int count=sections[1].Rows.Count;
+        var rows=sections[0].Rows;
+        rows.Clear();
+        sections[1].Title=searching
+            ? string.IsNullOrEmpty(query)?"发现内容":$"「{query}」的结果"
+            : $"共 {count} 条结果"+(activeScope==SearchScope.All?"":$"，范围：{Screens.ScopeLabel(activeScope)}");
+        if(searching) {
+            rows.Add(new("正在搜索",$"已完成 {Volatile.Read(ref finished)} 个，共 {sources.Length} 个书源，已找到 {count} 条") {Loading=true});
+            return;
+        }
+        if(categoryUrl==null && !string.IsNullOrEmpty(query)) {
+            rows.Add(new("搜索范围",Screens.ScopeLabel(activeScope),()=>this.Push(new Page("搜索范围",sp=>{
+                for(int i=0;i<Screens.ScopeLabels.Length;i++) {
+                    int n=i;
+                    sp.Add(Screens.ScopeLabels[n],()=>{activeScope=(SearchScope)n;UpdateSearchPlaceholder();sp.Back();},selected:n==(int)activeScope);
+                }
+            }))) {Symbol="line.3.horizontal.decrease.circle",Hint="可选全部、按书名或按作者",Adjust=up=>{
+                int next=Math.Clamp((int)activeScope+(up?1:-1),0,Screens.ScopeLabels.Length-1);
+                if(next==(int)activeScope) return null;
+                activeScope=(SearchScope)next;
+                UpdateSearchPlaceholder();
+                UI.Haptic();
+                BeginInvokeOnMainThread(ApplyFilter);
+                return Screens.ScopeLabels[next];
+            }});
+        }
+        rows.Add(new("筛选结果",filter==""?"按书源或作者筛选":filter,
+            ()=>this.Input("筛选结果","按书源或作者筛选",filter,v=>{filter=v;ApplyFilter();})) {Symbol="line.3.horizontal.decrease"});
+        if(errors.Length>0) rows.Add(new($"{errors.Length} 个书源未完成","查看失败原因",()=>this.Push(new Page("书源提示",r=>{
+            foreach(var e in errors) r.Add(e);
+        }))) {Symbol="exclamationmark.triangle"});
+        if(count==0 && total>0 && activeScope!=SearchScope.All)
+            rows.Add(new("当前搜索范围下无匹配结果",$"共有 {total} 条结果，可切换为「全部」查看",()=>{
+                activeScope=SearchScope.All;
+                UpdateSearchPlaceholder();
+                ApplyFilter();
+            }) {Symbol="arrow.counterclockwise"});
+    }
+    // Scope and filter change which results show, but not the controls above them, so only results reload.
+    void ApplyFilter()
+    {
+        if(!InStep) { Rebuild(); return; }
+        consumed=0;
+        sections[1].Rows.Clear();
+        sections[1].Rows.AddRange(NewResults());
+        int before=sections[0].Rows.Count;
+        FillControls();
+        bool sameControls=before==sections[0].Rows.Count;
+        if(sameControls) ShowControls();
+        var changed=NSIndexSet.FromNSRange(sameControls?new NSRange(1,1):new NSRange(0,2));
+        UIView.PerformWithoutAnimation(()=>TableView.ReloadSections(changed,UITableViewRowAnimation.None));
+        UI.Say($"共 {sections[1].Rows.Count} 条结果",queue:true);
+    }
+    ListRow ResultRow(Result hit)
+    {
+        string bookId=Book.Key(hit.Link);
+        bool inShelf=shelfIds.Contains(bookId);
+        string author=string.IsNullOrWhiteSpace(hit.Author)?"作者未知":hit.Author;
+        string intro=string.IsNullOrWhiteSpace(hit.Intro)?"":"\n"+Screens.TrimIntro(hit.Intro);
+        return new(hit.Name,$"{(inShelf?"已在书架 · ":"")}{author} · {hit.Source.Name}{intro}",()=>OpenOnlineDetail(hit)) {
+            CoverKey="online:"+hit.Name,
+            Options=[
+                new("查看详情",()=>OpenOnlineDetail(hit),Symbol:"info.circle"),
+                inShelf
+                    ? new("从书架移除",()=>RemoveResultFromShelf(bookId,hit.Name),true,"trash")
+                    : new("加入书架",()=>AddResultToShelf(hit),Symbol:"plus.circle")
+            ]
+        };
     }
 
     void OpenOnlineDetail(Result hit)
     {
-        if(searching) activeTask?.Cancel();
+        StopSearch();
         this.Push(Screens.OnlineDetail(hit,previous));
     }
 
     async void AddResultToShelf(Result hit)
     {
-        if(searching) activeTask?.Cancel();
+        StopSearch();
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        NavigationItem.Prompt="正在加入书架";
-        UI.Say("正在加入书架");
+        using var notice=new BusyNotice(this,"正在加入书架");
         try {
             var loaded=await Web.Details(hit,cts.Token);
             cts.Token.ThrowIfCancellationRequested();
@@ -362,13 +428,11 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
             await Screens.SaveToShelf(loaded,previous,cts.Token);
             Rebuild();
             UI.SuccessHaptic();
-            UI.Say(already?$"《{loaded.Title}》已在书架中":$"已将《{loaded.Title}》加入书架");
+            UI.Report(already?$"《{loaded.Title}》已在书架中":$"已将《{loaded.Title}》加入书架");
         } catch(OperationCanceledException) {
-            UI.Say("操作已取消或超时");
+            UI.Report("操作超时，请重试");
         } catch(Exception ex) {
             this.Notice("加入书架失败",ex.Message);
-        } finally {
-            NavigationItem.Prompt=null;
         }
     }
 
@@ -401,60 +465,22 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         header.Configure(title,$"search.header.{section}",(int)section);
         return header;
     }
+    ListRow? RowAt(NSIndexPath path)=>path.Section<sections.Count && path.Row<sections[path.Section].Rows.Count
+        ?sections[path.Section].Rows[path.Row]:null;
+    void Run(Page.Option option)=>option.Run();
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
-        var item=sections[path.Section].Rows[path.Row];
-        var cell=item.Adjust!=null
-            ? (table.DequeueReusableCell("adjustable") as AdjustableCell ?? new AdjustableCell(UITableViewCellStyle.Default,"adjustable"))
-            : (table.DequeueReusableCell("result") ?? new UITableViewCell(UITableViewCellStyle.Default,"result"));
-        if(cell is AdjustableCell adj) adj.Adjust=item.Adjust;
-        var content=UI.Text(item.Name,item.Detail);
-        if(item.Symbol=="book.closed" && !UI.Large && table.Bounds.Width>=360) {
-            content.Image=BookArt.Cover("online:"+item.Name,item.Name,null,44f,60f);
-            content.ImageProperties.MaximumSize=new CGSize(44,60);
-            content.ImageProperties.CornerRadius=6;
-        } else if(item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
-            content.Image=UIImage.GetSystemImage(sym);
-            content.ImageProperties.TintColor=sym=="clock.arrow.circlepath" ? UIColor.SecondaryLabel : UIColor.SystemBlue;
-            content.ImageProperties.MaximumSize=new CGSize(22,22);
-        }
-        cell.ContentConfiguration=content;
-        if(item.Loading) {
-            var spinner=new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium) {IsAccessibilityElement=false};
-            spinner.StartAnimating();
-            cell.AccessoryView=spinner;
-            cell.Accessory=UITableViewCellAccessory.None;
-        } else {
-            cell.AccessoryView=null;
-            cell.Accessory=(item.Run!=null && item.Adjust==null && item.ShowDisclosure)
-                ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None;
-        }
-        cell.SelectionStyle=item.Run==null?UITableViewCellSelectionStyle.None:UITableViewCellSelectionStyle.Default;
-        cell.IsAccessibilityElement=true;
-        cell.AccessibilityLabel=item.Name;
-        cell.AccessibilityValue=item.Detail;
-        cell.AccessibilityHint=item.Hint;
-        var traits=item.Run==null?UIAccessibilityTrait.StaticText:UIAccessibilityTrait.Button;
-        if(item.Adjust!=null) traits|=UIAccessibilityTrait.Adjustable;
-        cell.AccessibilityTraits=traits;
-        cell.AccessibilityCustomActions=item.Options?.Select(o=>new UIAccessibilityCustomAction(o.Label,
-            (UIAccessibilityCustomActionHandler)(_=>{o.Run();return true;}))).ToArray();
+        var cell=ListCell.For(table);
+        cell.Show(sections[path.Section].Rows[path.Row],table,null,Run);
         return cell;
     }
-    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)
-    {
-        if(path.Section>=sections.Count || path.Row>=sections[path.Section].Rows.Count ||
-            sections[path.Section].Rows[path.Row].Options is not {} options) return null;
-        return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create(options.Select(o=>{
-            var act=UIAction.Create(o.Label,null,null,_=>BeginInvokeOnMainThread(o.Run));
-            if(o.Destructive) act.Attributes=UIMenuElementAttributes.Destructive;
-            return act;
-        }).ToArray()));
-    }
+    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)=>
+        RowAt(path) is {} row?Rows.ContextMenu(row,Run):null;
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(UITableView table,NSIndexPath path)=>
+        RowAt(path) is {} row?Rows.Swipe(row,Run):null;
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,true);
-        if(path.Section>=sections.Count || path.Row>=sections[path.Section].Rows.Count) return;
-        sections[path.Section].Rows[path.Row].Run?.Invoke();
+        RowAt(path)?.Run?.Invoke();
     }
 }

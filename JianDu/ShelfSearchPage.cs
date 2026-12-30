@@ -12,10 +12,10 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     Entry[] matches=[];
     string[] history=[];
     string query="";
-    bool hasSearched;
-    bool autoFocused;
+    bool autoFocused,opening;
+    NSTimer? countAnnounce;
 
-    bool ShowHistory => !hasSearched && history.Length>0;
+    bool ShowHistory => query=="" && history.Length>0;
 
     public ShelfSearchPage(Action shelfChanged) : base(UITableViewStyle.InsetGrouped)
     {
@@ -66,28 +66,45 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
             searchBar.BecomeFirstResponder();
         }
     }
+    public override void ViewWillDisappear(bool animated)
+    {
+        CancelCount();
+        base.ViewWillDisappear(animated);
+    }
 
     void ReloadMatches()
     {
         history=Db.SearchHistory(HistoryScope).ToArray();
         var all=Db.Shelf();
-        matches=string.IsNullOrWhiteSpace(query)
-            ? all.ToArray()
-            : all.Where(e=>e.Matches(query)).ToArray();
+        matches=query=="" ? all.ToArray() : all.Where(e=>e.Matches(query)).ToArray();
         TableView.ReloadData();
+    }
+    void Filter(string text)
+    {
+        string term=text.Trim();
+        if(term==query) return;
+        query=term;
+        ReloadMatches();
+        UI.ScrollToStart(TableView);
+    }
+    void CancelCount()
+    {
+        countAnnounce?.Invalidate();countAnnounce?.Dispose();countAnnounce=null;
     }
 
     void RunSearch(string term)
     {
-        query=term.Trim();
-        if(query.Length>0) Db.AddSearchHistory(HistoryScope,query);
-        hasSearched=true;
-        searchBar.Text=query;
+        CancelCount();
+        searchBar.Text=term.Trim();
+        Filter(term);
+        Remember();
         searchBar.ResignFirstResponder();
-        ReloadMatches();
-        UI.ScrollToStart(TableView);
-        UI.SuccessHaptic();
-        UI.Say($"搜索完成，共 {matches.Length} 条结果");
+        UI.Haptic();
+        UI.Say($"共 {matches.Length} 条结果");
+    }
+    void Remember()
+    {
+        if(query.Length>0) Db.AddSearchHistory(HistoryScope,query);
     }
 
     void DeleteHistoryTerm(string term)=>UI.DeleteHistoryTerm(this,HistoryScope,term,ReloadMatches);
@@ -103,15 +120,18 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
         },destructive:true);
     }
 
+    // The shelf is local, so results follow the typing. Pinyin that is still being composed is not a query yet.
     [Export("searchBar:textDidChange:")]
     public void TextChanged(UISearchBar bar,string searchText)
     {
-        if(string.IsNullOrWhiteSpace(searchText) && hasSearched) {
-            hasSearched=false;
-            query="";
-            ReloadMatches();
-            UI.ScrollToStart(TableView);
-        }
+        CancelCount();
+        if(bar.SearchTextField.MarkedTextRange!=null) return;
+        Filter(searchText);
+        // Wait for a pause, otherwise the count interrupts the echo of each typed character.
+        if(query!="" && UIAccessibility.IsVoiceOverRunning) countAnnounce=NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(1),_=>{
+            countAnnounce=null;
+            UI.Say($"共 {matches.Length} 条结果",queue:true);
+        });
     }
 
     [Export("searchBarSearchButtonClicked:")]
@@ -127,8 +147,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     public override nint NumberOfSections(UITableView table)=>ShowHistory?2:1;
     public override nint RowsInSection(UITableView table,nint section)=>
         (ShowHistory && section==0) ? history.Length : Math.Max(1,matches.Length);
-    string BooksHeaderTitle=>
-        hasSearched ? $"共 {matches.Length} 本匹配书籍" : $"全部书籍（{matches.Length} 本）";
+    string BooksHeaderTitle=>query!="" ? $"共 {matches.Length} 本匹配书籍" : $"全部书籍（{matches.Length} 本）";
     public override nfloat GetHeightForHeader(UITableView table,nint section)=>UITableView.AutomaticDimension;
     public override nfloat EstimatedHeightForHeader(UITableView table,nint section)=>44;
     public override UIView GetViewForHeader(UITableView table,nint section)
@@ -147,130 +166,50 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
 
     async void OpenEntry(Entry e,string target)
     {
+        if(opening) return;
+        opening=true;
+        Remember();
         using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        NavigationItem.Prompt="正在打开图书";
+        using var notice=new BusyNotice(this,"正在打开图书");
         try {
-            var b=await Task.Run(()=>{using var db=new Library(State.DatabasePath); return db.Open(e.Id,false);},cts.Token);
-            var latest=Db.ShelfPosition(e.Id) ?? e.At;
-            int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
-            if(target=="阅读") await Screens.EnsureChapter(b,c,cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            if(NavigationController?.TopViewController!=this) return;
-            void Choose(Page q,int section,int r)=>Screens.Read(q,b,section,r);
-            this.Push(target switch {
-                "目录"=>Screens.Contents(b,Choose,c),
-                "书签"=>Screens.Marks(b,Choose),
-                "详情"=>Screens.Detail(b),
-                _=>new Reader(b,c,latest.Row)
-            });
-        } catch(OperationCanceledException) {}
+            var screen=await Screens.BookScreen(e,target,cts.Token);
+            if(NavigationController?.TopViewController==this) this.Push(screen);
+        } catch(OperationCanceledException) { UI.Report("操作超时，请重试"); }
         catch(Exception ex) { this.Notice("无法打开图书",ex.Message); }
-        finally { NavigationItem.Prompt=null; }
+        finally { opening=false; }
     }
-
-    public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
+    ListRow? RowFor(NSIndexPath path)
     {
         if(ShowHistory && path.Section==0) {
-            var histCell=table.DequeueReusableCell("shelfhist") ?? new UITableViewCell(UITableViewCellStyle.Default,"shelfhist");
+            if(path.Row>=history.Length) return null;
             string term=history[path.Row];
-            var hc=UI.Text(term);
-            if(!UI.Large && table.Bounds.Width>=360) {
-                hc.Image=UIImage.GetSystemImage("clock.arrow.circlepath");
-                hc.ImageProperties.TintColor=UIColor.SecondaryLabel;
-                hc.ImageProperties.MaximumSize=new CGSize(22,22);
-            }
-            histCell.ContentConfiguration=hc;
-            histCell.Accessory=UITableViewCellAccessory.None;
-            histCell.SelectionStyle=UITableViewCellSelectionStyle.Default;
-            histCell.IsAccessibilityElement=true;
-            histCell.AccessibilityLabel=term;
-            histCell.AccessibilityValue=null;
-            histCell.AccessibilityHint=null;
-            histCell.AccessibilityTraits=UIAccessibilityTrait.Button;
-            histCell.AccessibilityCustomActions=[
-                new UIAccessibilityCustomAction("删除",(UIAccessibilityCustomActionHandler)(_=>{
-                    DeleteHistoryTerm(term);
-                    return true;
-                }))
-            ];
-            return histCell;
+            return new(term,null,()=>RunSearch(term)) {
+                Symbol="clock.arrow.circlepath",QuietSymbol=true,Disclosure=false,
+                Options=[new("删除",()=>DeleteHistoryTerm(term),true,"trash")]
+            };
         }
-
-        var cell=table.DequeueReusableCell("shelfhit") ?? new UITableViewCell(UITableViewCellStyle.Default,"shelfhit");
-        if(matches.Length==0) {
-            cell.ContentConfiguration=UI.Text("没有找到匹配的书籍");
-            cell.Accessory=UITableViewCellAccessory.None;
-            cell.SelectionStyle=UITableViewCellSelectionStyle.None;
-            cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel="没有找到匹配的书籍";
-            cell.AccessibilityValue=null;
-            cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-            cell.AccessibilityCustomActions=null;
-            return cell;
-        }
+        if(matches.Length==0) return new(query==""?"书架还是空的":"没有找到匹配的书籍");
+        if(path.Row>=matches.Length) return null;
         var e=matches[path.Row];
-        var desc=string.Join(" · ",new[]{e.Author,e.Group,e.At.Modified==0 ? $"未读 · 共 {e.Count} 章":
-            $"第 {Math.Min(e.Count,e.At.Chapter+1)} / {e.Count} 章"}.Where(s=>s!=""));
-        var content=UI.Text(e.Title,desc+" · 已读 "+Screens.Duration(e.Seconds));
-        if(!UI.Large && table.Bounds.Width>=360) {
-            content.Image=BookArt.Cover(e.Id,e.Title,e.Cover,44f,60f);
-            content.ImageProperties.MaximumSize=new CGSize(44,60);
-            content.ImageProperties.CornerRadius=6;
-        }
-        cell.ContentConfiguration=content;
-        cell.Accessory=UITableViewCellAccessory.DisclosureIndicator;
-        cell.SelectionStyle=UITableViewCellSelectionStyle.Default;
-        cell.IsAccessibilityElement=true;
-        cell.AccessibilityLabel=e.Title;
-        cell.AccessibilityValue=desc+" · 已读 "+Screens.Duration(e.Seconds);
-        cell.AccessibilityTraits=UIAccessibilityTrait.Button;
-        cell.AccessibilityCustomActions=[
-            new UIAccessibilityCustomAction("图书详情",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"详情");return true;})),
-            new UIAccessibilityCustomAction("目录",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"目录");return true;})),
-            new UIAccessibilityCustomAction("书签",(UIAccessibilityCustomActionHandler)(_=>{OpenEntry(e,"书签");return true;})),
-            new UIAccessibilityCustomAction("从书架移除",(UIAccessibilityCustomActionHandler)(_=>{RemoveEntry(e);return true;}))
-        ];
+        return Screens.BookRow(e,()=>OpenEntry(e,"阅读"),Screens.BookOptions(this,e,target=>OpenEntry(e,target),()=>{
+            onShelfChanged();
+            ReloadMatches();
+        }));
+    }
+    void Run(Page.Option option)=>option.Run();
+    public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
+    {
+        var cell=ListCell.For(table);
+        cell.Show(RowFor(path)??new(""),table,null,Run);
         return cell;
     }
-
-    void RemoveEntry(Entry e)=>Screens.ConfirmRemoveBook(this,e.Id,e.Title,()=>{
-        onShelfChanged();
-        ReloadMatches();
-    });
-
-    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)
-    {
-        if(ShowHistory && path.Section==0 && path.Row<history.Length) {
-            string term=history[path.Row];
-            return UIContextMenuConfiguration.Create(null,null,_=>{
-                var del=UIAction.Create("删除",UIImage.GetSystemImage("trash"),null,_=>BeginInvokeOnMainThread(()=>DeleteHistoryTerm(term)));
-                del.Attributes=UIMenuElementAttributes.Destructive;
-                return UIMenu.Create([del]);
-            });
-        }
-        if(path.Section!=(ShowHistory?1:0) || path.Row>=matches.Length) return null;
-        var entry=matches[path.Row];
-        return UIContextMenuConfiguration.Create(null,null,_=>{
-            var remove=UIAction.Create("从书架移除",UIImage.GetSystemImage("trash"),null,
-                _=>BeginInvokeOnMainThread(()=>RemoveEntry(entry)));
-            remove.Attributes=UIMenuElementAttributes.Destructive;
-            return UIMenu.Create([
-                UIAction.Create("图书详情",UIImage.GetSystemImage("info.circle"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"详情"))),
-                UIAction.Create("目录",UIImage.GetSystemImage("list.bullet"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"目录"))),
-                UIAction.Create("书签",UIImage.GetSystemImage("bookmark"),null,_=>BeginInvokeOnMainThread(()=>OpenEntry(entry,"书签"))),
-                remove
-            ]);
-        });
-    }
-
+    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)=>
+        RowFor(path) is {} row?Rows.ContextMenu(row,Run):null;
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(UITableView table,NSIndexPath path)=>
+        RowFor(path) is {} row?Rows.Swipe(row,Run):null;
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,true);
-        if(ShowHistory && path.Section==0) {
-            if(path.Row<history.Length) RunSearch(history[path.Row]);
-            return;
-        }
-        if(matches.Length==0 || path.Row>=matches.Length) return;
-        OpenEntry(matches[path.Row],"阅读");
+        RowFor(path)?.Run?.Invoke();
     }
 }

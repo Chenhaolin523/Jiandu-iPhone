@@ -76,13 +76,126 @@ public static class Import
         };
     }
 
-    static readonly Regex Heading=new(
-        @"^(?:[━—*#=\s【\[（(「《『〔〖·★☆◆◇■□●○►▸]*)(?:(?:(?:正文|番外篇?|外传|序卷|终卷)\s*)?(?:第\s*|(?=\d)|(?=[零〇一二三四五六七八九十百千万两]+[卷章节節回部篇幕集话話场折](?:$|[\s：:、】）])))[零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟\d]+\s*[卷章节節回部篇幕集话話场折](?!(?:课|车|事|的|时|是|了|中|后|前|上|下)[，。！？])|(?:卷|章|回|篇|部|番外)\s*[零〇一二三四五六七八九十百千万两\d]+|(?:chapter|part|volume|book|vol\.?|ch\.?)\s*(?:\d+|[ivxlcdm]+)\b|(?:序章|序言|前言|前传|尾声|尾聲|楔子|引子|后记|後記|终章|終章|大结局|番外篇?|外传|完本感言|内容简介|作者序)(?:$|[\s：:、.（【】）》\d一二三四五六七八九十])|\d{1,5}(?:[、．)）】\]》]|[.](?!\d)|[:：](?!\d)|\s+)\s*[^\s。；：][^。；]{0,34}$|[一二三四五六七八九十百千]{1,5}[、．)）】\]》]\s*(?![一二三四五六七八九十百千两]+[个天年次人句步米里点分秒])[^\s。；：][^。；]{0,16}$|\d{1,5}[】）\]]?$)",
-        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
-    public static bool IsHeading(string text)
+    const string Deco=@"^[━—*#=\s【\[（(「《『〔〖·★☆◆◇■□●○►▸]*";
+    const string Num="[零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟\\d]+";
+    const RegexOptions HeadingOptions=RegexOptions.IgnoreCase|RegexOptions.CultureInvariant;
+    static readonly TimeSpan HeadingLimit=TimeSpan.FromMilliseconds(100);
+    // 第三章 / 正文 第五回 / 12章
+    static readonly Regex Numbered=new(Deco+@"(?:(?:正文|番外篇?|外传|序卷|终卷)\s*)?(?<lead>第\s*)?(?<n>"+Num+
+        @")\s*(?<unit>[卷章节節回部篇幕集话話场折])(?<rest>.*)$",HeadingOptions,HeadingLimit);
+    // 卷二 山川
+    static readonly Regex Reversed=new(Deco+@"(?:(?:卷|番外)\s*"+Num+@"|(?:章|回|篇|部)\s*"+Num+@"(?=$|[\s：:、.】）]))",
+        HeadingOptions,HeadingLimit);
+    static readonly Regex English=new(Deco+@"(?<word>chapter|part|volume|book|vol\.?|ch\.?)\s*(?:\d+|[ivxlcdm]+)\b(?<rest>.*)$",
+        HeadingOptions,HeadingLimit);
+    static readonly Regex Named=new(Deco+@"(?:序章|序言|前言|前传|尾声|尾聲|楔子|引子|后记|後記|终章|終章|大结局|番外篇?|外传|完本感言|内容简介|作者序)(?:$|[\s：:、.（【】》\d一二三四五六七八九十])",
+        HeadingOptions,HeadingLimit);
+    // A bare number also starts ordinary sentences and list items. It needs a whole-book sequence, see HeadingFlags.
+    static readonly Regex Plain=new(Deco+@"(?:(?<n>\d{1,5})(?:(?<sep>[、．)）】\]》]|[.](?!\d)|[:：](?!\d)|\s+)\s*[^\s。；：][^。；]{0,34}|[】）\]]?)|(?<n>[一二三四五六七八九十百千]{1,5})(?<sep>[、．)）】\]》])\s*(?![一二三四五六七八九十百千两]+[个天年次人句步米里点分秒])[^\s。；：][^。；]{0,16})$",
+        HeadingOptions,HeadingLimit);
+    // Words that begin with the same character as a chapter unit, such as 回合 or 部分.
+    static readonly Dictionary<char,string> Compounds=new() {
+        ['回']="合",['部']="队門门长電电手",['节']="课目日约气",['節']="課目日約氣",['集']="团合体中",
+        ['话']="题音语",['話']="題音語",['场']="景地合比雨仗",['篇']="文小论日报",['幕']="后布",
+        ['折']="扣叠",['卷']="入起尺烟胶",['章']="鱼程法"
+    };
+    static bool Separated(string rest)=>rest.Length==0 || char.IsWhiteSpace(rest[0]) ||
+        "：:、.．·-—–~】）)]》」』（(【「《“\"".Contains(rest[0]);
+    static bool FollowsUnit(char unit,string rest,bool lead,bool digits)
     {
-        if(text.Length is 0 or >95 || text.EndsWith('。') || text.EndsWith("。”")) return false;
-        return Heading.IsMatch(text);
+        if(unit=='部' && rest.StartsWith('分')) return Separated(rest[1..]);
+        if(Separated(rest)) return true;
+        bool clause=rest.AsSpan().IndexOfAny("，,。！？；;")>=0;
+        if(unit=='章' && lead) return !clause || !"的是了就也都和与里中后前上下时".Contains(rest[0]);
+        if(clause || rest.Length>24 || "的是了就也都".Contains(rest[0])) return false;
+        if(Compounds.TryGetValue(unit,out var words) && words.Contains(rest[0])) return false;
+        return lead || unit=='章' && digits;
+    }
+    static bool Fits(string text)=>text.Length is >0 and <=95 && !text.EndsWith('。') && !text.EndsWith("。”");
+    // A heading that is recognisable without looking at the rest of the book.
+    public static bool IsNamedHeading(string text)
+    {
+        if(!Fits(text)) return false;
+        if(Numbered.Match(text) is {Success:true} m &&
+            FollowsUnit(m.Groups["unit"].Value[0],m.Groups["rest"].Value,
+                m.Groups["lead"].Success,char.IsDigit(m.Groups["n"].Value[0]))) return true;
+        if(English.Match(text) is {Success:true} e) {
+            // "Part 3 was harder" is prose. "Part 3 The Return" is a title.
+            string rest=e.Groups["rest"].Value.TrimStart();
+            string word=e.Groups["word"].Value;
+            bool chapter=word.StartsWith("ch",StringComparison.OrdinalIgnoreCase);
+            if(chapter || rest.Length==0 || !char.IsLower(rest[0]) || char.IsLower(word[0])) return true;
+        }
+        return Reversed.IsMatch(text) || Named.IsMatch(text);
+    }
+    public static bool IsHeading(string text)=>IsNamedHeading(text) || Fits(text) && Plain.IsMatch(text);
+
+    static int Number(string text)
+    {
+        if(char.IsDigit(text[0])) {
+            int value=0;
+            foreach(char c in text) value=value*10+(int)char.GetNumericValue(c);
+            return value;
+        }
+        int total=0,digit=0;
+        foreach(char c in text) {
+            int unit=c switch {'十'=>10,'百'=>100,'千'=>1000,_=>0};
+            if(unit==0) digit="一二三四五六七八九".IndexOf(c)+1;
+            else {total+=Math.Max(1,digit)*unit;digit=0;}
+        }
+        return total+digit;
+    }
+    // Longest strictly rising run, so one stray year or a missing chapter does not discard the rest.
+    static List<(int Line,int N)> Rising(List<(int Line,int N)> list)
+    {
+        var tails=new List<int>();
+        var before=new int[list.Count];
+        for(int i=0;i<list.Count;i++) {
+            int low=0,high=tails.Count;
+            while(low<high) {
+                int mid=(low+high)/2;
+                if(list[tails[mid]].N<list[i].N) low=mid+1; else high=mid;
+            }
+            before[i]=low==0?-1:tails[low-1];
+            if(low==tails.Count) tails.Add(i); else tails[low]=i;
+        }
+        var result=new List<(int Line,int N)>();
+        for(int i=tails.Count==0?-1:tails[^1];i>=0;i=before[i]) result.Add(list[i]);
+        result.Reverse();
+        // A leap far beyond the length of the run is a year or a quantity. Keep the longer side.
+        for(int i=1;i<result.Count;i++)
+            if(result[i].N-result[i-1].N>3*result.Count) {
+                if(i*2>=result.Count) result.RemoveRange(i,result.Count-i);
+                else {result.RemoveRange(0,i);i=0;}
+            }
+        return result;
+    }
+    // Decide headings for the whole text. Plain numbers count only when most of them, in one style,
+    // rise through the book with text in between. Years, quantities and list items stay in the body.
+    public static bool[] HeadingFlags(IReadOnlyList<string> lines)
+    {
+        var flags=new bool[lines.Count];
+        var styles=new Dictionary<string,List<(int Line,int N)>>();
+        for(int i=0;i<lines.Count;i++) {
+            string line=lines[i];
+            if(IsNamedHeading(line)) {flags[i]=true;continue;}
+            if(!Fits(line) || Plain.Match(line) is not {Success:true} m) continue;
+            string n=m.Groups["n"].Value,sep=m.Groups["sep"].Value;
+            string style=(char.IsDigit(n[0])?"1":"一")+(string.IsNullOrWhiteSpace(sep)?sep.Length==0?"":" ":sep);
+            if(!styles.TryGetValue(style,out var list)) styles[style]=list=[];
+            list.Add((i,Number(n)));
+        }
+        foreach(var list in styles.Values) {
+            var chain=Rising(list);
+            if(chain.Count<2 || chain.Count*5<list.Count*4) continue;
+            int first=chain[0].N,last=chain[^1].N;
+            if(first>1 && (chain.Count<5 || first>=1000) || last-first>3*(chain.Count-1)) continue;
+            var picked=chain.Select(x=>x.Line).ToHashSet();
+            int withText=chain.Count(x=>x.Line+1<lines.Count && !picked.Contains(x.Line+1));
+            if(withText*5<chain.Count*4) continue;
+            foreach(int line in picked) flags[line]=true;
+        }
+        return flags;
     }
     // Some exports mix a monotonically increasing outer index with repeated, unrelated numbering in the text.
     static readonly Regex ExportHeading=new(@"^【(\d{1,6})\s+第\s*\1\s*章】$",
@@ -114,11 +227,14 @@ public static class Import
             if (lines.Count > 0) chapters.Add(new(title, lines.ToArray()));
             lines.Clear();
         }
-        using var input = new StringReader(text);
-        while (input.ReadLine() is string raw) {
-            var line = raw.Trim();
-            if (line.Length == 0) continue;
-            if (outer ? line.Length<=30 && ExportHeading.IsMatch(line) : IsHeading(line)) {
+        var source = new List<string>();
+        using (var input = new StringReader(text))
+            while (input.ReadLine() is string raw)
+                if (raw.Trim() is { Length: > 0 } line) source.Add(line);
+        var headings = outer ? null : HeadingFlags(source);
+        for (int i = 0; i < source.Count; i++) {
+            var line = source[i];
+            if (headings?[i] ?? (line.Length<=30 && ExportHeading.IsMatch(line))) {
                 Save();
                 title = line;
             } else lines.AddRange(SplitLong(line));
@@ -126,6 +242,69 @@ public static class Import
         Save();
         if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的正文。");
         return new(id, name, "", chapters.ToArray());
+    }
+
+    static bool Wide(char c)=>c>=0x2E80 && !char.IsSurrogate(c);
+    // Chinese and English share these marks, so the neighbour decides.
+    static bool Shared(char c)=>"“”‘’…—".Contains(c);
+    static bool NeedsSpace(char before,char? after)=>!Wide(before) && !char.IsWhiteSpace(before) &&
+        (after is char next ? !Wide(next) && !(Shared(before) && Shared(next)) : !Shared(before));
+    static bool EndsSentence(char c)=>"。！？…；.!?;”’」』\"）)".Contains(c);
+    // A line break inside a paragraph is layout. Chinese joins directly, other scripts keep one space.
+    static void Append(StringBuilder output,string text,bool keepSentences=false)
+    {
+        for(int i=0;i<text.Length;i++) {
+            char c=text[i];
+            if(!char.IsWhiteSpace(c)) {output.Append(c);continue;}
+            int end=i;
+            bool wrapped=false;
+            while(end<text.Length && char.IsWhiteSpace(text[end])) wrapped|=text[end++] is '\n' or '\r';
+            if(!wrapped) output.Append(text,i,end-i);
+            else if(output.Length>0 && output[^1]!='\n') {
+                char before=output[^1];
+                if(keepSentences && EndsSentence(before)) output.Append('\n');
+                else if(NeedsSpace(before,end<text.Length?text[end]:(char?)null)) output.Append(' ');
+            }
+            i=end-1;
+        }
+    }
+    static string Flat(string text)
+    {
+        var output=new StringBuilder();
+        Append(output,text);
+        return output.ToString().Trim();
+    }
+    static readonly Regex PageNumber=new(@"^[-—–\s]*(?:第\s*)?\d{1,5}(?:\s*页)?[-—–\s]*$",RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100));
+    // PDF text arrives as printed lines. Rebuild paragraphs so speech and VoiceOver do not stop mid-sentence.
+    public static string JoinPages(IEnumerable<string> pages)
+    {
+        static int Width(string line) {int n=0;foreach(char c in line) n+=Wide(c) || Shared(c)?2:1;return n;}
+        var lines=new List<string>();
+        foreach(var page in pages) {
+            var part=page.Split('\n').Select(x=>x.Trim()).ToList();
+            while(part.Count>0 && part[^1].Length==0) part.RemoveAt(part.Count-1);
+            while(part.Count>0 && part[0].Length==0) part.RemoveAt(0);
+            if(part.Count>1 && PageNumber.IsMatch(part[^1])) part.RemoveAt(part.Count-1);
+            else if(part.Count>1 && PageNumber.IsMatch(part[0])) part.RemoveAt(0);
+            lines.AddRange(part);
+        }
+        var widths=lines.Where(x=>x.Length>0).Select(Width).Order().ToArray();
+        if(widths.Length==0) return "";
+        int full=widths[Math.Min(widths.Length-1,widths.Length*85/100)]*3/4;
+        var output=new StringBuilder();
+        string previous="";
+        foreach(var line in lines) {
+            if(line.Length==0) {previous="";continue;}
+            bool joins=previous.Length>0 && !EndsSentence(previous[^1]) && Width(previous)>=full &&
+                !IsNamedHeading(previous) && !IsNamedHeading(line);
+            if(joins) {
+                if(previous.Length>1 && previous[^1]=='-' && char.IsLetter(previous[^2]) && char.IsLower(line[0])) output.Length--;
+                else if(NeedsSpace(previous[^1],line[0])) output.Append(' ');
+            } else if(output.Length>0) output.Append('\n');
+            output.Append(line);
+            previous=line;
+        }
+        return output.ToString();
     }
 
     // Keep extremely long lines navigable without splitting a UTF-16 surrogate pair.
@@ -142,21 +321,29 @@ public static class Import
         if (start < line.Length) yield return line[start..];
     }
 
-    public static string[] Body(IElement root)=>Extract(root,null);
-    static string[] Extract(IElement root,Action<IElement,StringBuilder>? boundary)
+    // Some novel sites separate paragraphs with line breaks and pre-line styling instead of tags,
+    // so online text keeps a break that follows a finished sentence.
+    public static string[] Body(IElement root)=>Extract(root,null,keepSentences:true);
+    static string[] Extract(IElement root,Action<IElement,StringBuilder>? boundary,bool keepSentences=false)
     {
         var output = new StringBuilder();
+        int pre = 0;
         void Walk(INode node, int depth)
         {
             if (depth > 128) throw new InvalidDataException("内容层级过深。");
-            if (node is IText t) { output.Append(t.Data); return; }
+            if (node is IText t) {
+                if (pre > 0) output.Append(t.Data); else Append(output, t.Data, keepSentences);
+                return;
+            }
             var tag = (node as IElement)?.LocalName;
             if (tag is "script" or "style" or "noscript" or "nav" or "template") return;
             if(node is IElement element) boundary?.Invoke(element,output);
             if (tag == "img" && node is IElement img) output.Append(img.GetAttribute("alt"));
-            bool block = tag is "h4" or "h5" or "h6" or "br" or "p" or "div" or "section" or "li" or "blockquote" or "h1" or "h2" or "h3";
+            bool block = tag is "h4" or "h5" or "h6" or "br" or "p" or "div" or "section" or "li" or "blockquote" or "h1" or "h2" or "h3" or "pre";
             if (block) output.Append('\n');
+            if (tag == "pre") pre++;
             foreach (var child in node.ChildNodes) Walk(child, depth + 1);
+            if (tag == "pre") pre--;
             if (block) output.Append('\n');
         }
         Walk(root, 0);
@@ -164,6 +351,15 @@ public static class Import
     }
     static string[] Paragraphs(StringBuilder output)=>output.ToString()
         .Split('\n',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries).SelectMany(SplitLong).ToArray();
+
+    static List<(IElement El,string Text)> BlockHeadings(IElement root)
+    {
+        var blocks=root.QuerySelectorAll("p,div").Where(e=>
+            !e.Children.Any(c=>c.LocalName is "p" or "div" or "section" or "article"))
+            .Select(e=>(El:e,Text:Flat(e.TextContent))).Where(x=>x.Text.Length>0).ToList();
+        var flags=HeadingFlags(blocks.Select(x=>x.Text).ToArray());
+        return blocks.Where((_,i)=>flags[i]).ToList();
+    }
 
     static Book Epub(Stream stream, string id, string name)
     {
@@ -238,7 +434,7 @@ public static class Import
                     var parts=cleanHref.Split('#',2);
                     var anchor=parts.Length==2?Uri.UnescapeDataString(parts[1]):"";
                     if(!titles.TryGetValue(target,out var map)) titles[target]=map=new(StringComparer.Ordinal);
-                    map.TryAdd(anchor,label.Trim());
+                    map.TryAdd(anchor,Flat(label));
                 }
                 bool isNav=((string?)toc.Attribute("properties"))?.Split(' ').Contains("nav")==true ||
                     file.EndsWith(".xhtml",StringComparison.OrdinalIgnoreCase) || file.EndsWith(".html",StringComparison.OrdinalIgnoreCase);
@@ -267,7 +463,7 @@ public static class Import
             using var page = parser.ParseDocument(DecodeText(ReadEntry(file)));
             if (page.Body == null) continue;
             var labels=titles.GetValueOrDefault(file)??new();
-            string fallback=labels.GetValueOrDefault("")??page.QuerySelector("h1,h2,h3")?.TextContent.Trim()??page.Title?.Trim()??"";
+            string fallback=labels.GetValueOrDefault("")??Flat(page.QuerySelector("h1,h2,h3")?.TextContent??page.Title??"");
             var markers=new Dictionary<IElement,string>();
             foreach(var e in page.Body.QuerySelectorAll("[id],a[name]")) {
                 string key=e.Id is {Length:>0} elementId?elementId:e.GetAttribute("name")??"";
@@ -275,17 +471,14 @@ public static class Import
             }
             if(markers.Count<2) {
                 foreach(var e in page.Body.QuerySelectorAll("h1,h2,h3,h4,.chapter-title,.chapterTitle")) {
-                    string text=e.TextContent.Trim();
+                    string text=Flat(e.TextContent);
                     if(text.Length is >0 and <=120 && (IsHeading(text) || (markers.Count==0 && labels.Count==0 && e.LocalName=="h1")))
                         markers.TryAdd(e,text);
                 }
             }
             // Fallback for multi-chapter XHTML files that wrap chapter titles in <p> or leaf <div> elements without anchors.
             if(markers.Count<2) {
-                var blockHeadings=page.Body.QuerySelectorAll("p,div").Where(e=>
-                    !e.Children.Any(c=>c.LocalName is "p" or "div" or "section" or "article"))
-                    .Select(e=>(El:e,Text:e.TextContent.Trim()))
-                    .Where(x=>x.Text.Length is >0 and <=95 && IsHeading(x.Text)).ToList();
+                var blockHeadings=BlockHeadings(page.Body);
                 if(blockHeadings.Count>=2) {
                     foreach(var (el,text) in blockHeadings) markers.TryAdd(el,text);
                 }
@@ -323,19 +516,16 @@ public static class Import
         string title = doc.Title?.Trim() is { Length: > 0 } t ? t : name;
         var markers = new Dictionary<IElement, string>();
         foreach (var e in root.QuerySelectorAll("h1,h2,h3,h4,.chapter-title,.chapterTitle")) {
-            string text = e.TextContent.Trim();
+            string text = Flat(e.TextContent);
             if (text.Length is > 0 and <= 120) markers.TryAdd(e, text);
         }
         if (markers.Count < 2) {
-            var blockHeadings = root.QuerySelectorAll("p,div").Where(e =>
-                !e.Children.Any(c => c.LocalName is "p" or "div" or "section" or "article"))
-                .Select(e => (El: e, Text: e.TextContent.Trim()))
-                .Where(x => x.Text.Length is > 0 and <= 95 && IsHeading(x.Text)).ToList();
+            var blockHeadings = BlockHeadings(root);
             if (blockHeadings.Count >= 2)
                 foreach (var (el, text) in blockHeadings) markers.TryAdd(el, text);
         }
         if (markers.Count == 0) {
-            var lines = Body(root);
+            var lines = Extract(root, null);
             if (lines.Length == 0) throw new InvalidDataException("没有找到可阅读的正文。");
             var parsed = Txt(id, title, string.Join('\n', lines));
             return parsed with { Author = author, Intro = intro };
@@ -523,7 +713,7 @@ public static class Import
             if(depth>128) throw new InvalidDataException("FB2 章节嵌套过深。");
             var titleEl = section.Elements().FirstOrDefault(x => x.Name.LocalName == "title");
             string secTitle = titleEl == null ? "" : string.Join(" ", titleEl.Descendants()
-                .Where(x => x.Name.LocalName == "p").Select(x => x.Value.Trim()).Where(s => s.Length > 0));
+                .Where(x => x.Name.LocalName == "p").Select(x => Flat(x.Value)).Where(s => s.Length > 0));
             var lines = new List<string>();
             foreach (var child in section.Elements()) {
                 string tag = child.Name.LocalName;
@@ -535,11 +725,11 @@ public static class Import
                     }
                     CollectSection(child,depth+1);
                 } else if (tag is "p" or "subtitle" or "v" or "text-author") {
-                    string t = child.Value.Trim();
+                    string t = Flat(child.Value);
                     if (t.Length > 0) lines.AddRange(SplitLong(t));
                 } else if (tag is "epigraph" or "cite" or "poem" or "stanza") {
                     foreach (var p in child.Descendants().Where(x => x.Name.LocalName is "p" or "v" or "text-author")) {
-                        string t = p.Value.Trim();
+                        string t = Flat(p.Value);
                         if (t.Length > 0) lines.AddRange(SplitLong(t));
                     }
                 }
@@ -580,6 +770,7 @@ public static class Import
             if (lines.Count > 0) chapters.Add(new(currentTitle, lines.ToArray()));
             lines.Clear();
         }
+        var parts = new List<(string Text, bool Styled)>();
         foreach (var p in doc.Descendants().Where(x => x.Name.LocalName == "p")) {
             var style = p.Elements().FirstOrDefault(x => x.Name.LocalName == "pPr")
                 ?.Elements().FirstOrDefault(x => x.Name.LocalName == "pStyle")
@@ -594,13 +785,15 @@ public static class Import
                 bool isStyleHeading = style.StartsWith("Heading", StringComparison.OrdinalIgnoreCase) ||
                     style.StartsWith("Title", StringComparison.OrdinalIgnoreCase) ||
                     style.Contains("标题") || style.Equals("1") || style.Equals("2");
-                if ((isStyleHeading && raw.Length <= 95) || IsHeading(raw)) {
-                    Save();
-                    currentTitle = raw;
-                } else {
-                    lines.AddRange(SplitLong(raw));
-                }
+                parts.Add((raw, isStyleHeading && raw.Length <= 95));
             }
+        }
+        var headings = HeadingFlags(parts.Select(x => x.Text).ToArray());
+        for (int i = 0; i < parts.Count; i++) {
+            if (parts[i].Styled || headings[i]) {
+                Save();
+                currentTitle = parts[i].Text;
+            } else lines.AddRange(SplitLong(parts[i].Text));
         }
         Save();
         if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的 DOCX 正文。");
@@ -610,6 +803,7 @@ public static class Import
     static readonly Regex MdImage = new(@"!\[([^\]]*)\]\([^)]*\)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
     static readonly Regex MdLink = new(@"\[([^\]]+)\]\([^)]*\)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
     static readonly Regex MdInline = new(@"(\*\*|__|\*|_|~~|`)", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    static readonly Regex MdItem = new(@"^(?:[-*+]|\d{1,3}[.)])\s", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
     static Book Markdown(string text, string id, string name)
     {
         var chapters = new List<Chapter>();
@@ -617,22 +811,31 @@ public static class Import
         string title = "正文";
         string bookTitle = name;
         bool inCodeFence = false;
+        var paragraph = new StringBuilder();
+        void Flush()
+        {
+            if (paragraph.Length > 0) lines.AddRange(SplitLong(paragraph.ToString()));
+            paragraph.Clear();
+        }
         void Save()
         {
+            Flush();
             if (lines.Count > 0) chapters.Add(new(title, lines.ToArray()));
             lines.Clear();
         }
         using var reader = new StringReader(text);
         while (reader.ReadLine() is string raw) {
             var line = raw.Trim();
-            if (line.StartsWith("```") || line.StartsWith("~~~")) { inCodeFence = !inCodeFence; continue; }
-            if (line.Length == 0) continue;
-            if (!inCodeFence && line.StartsWith('#')) {
+            if (line.StartsWith("```") || line.StartsWith("~~~")) { Flush(); inCodeFence = !inCodeFence; continue; }
+            if (line.Length == 0) { Flush(); continue; }
+            if (inCodeFence) { lines.AddRange(SplitLong(line)); continue; }
+            if (line.StartsWith('#')) {
                 int hashes = 0;
                 while (hashes < line.Length && line[hashes] == '#') hashes++;
                 if (hashes is >= 1 and <= 6 && (hashes == line.Length || line[hashes] == ' ')) {
                     string heading = line[hashes..].Trim().TrimEnd('#').Trim();
                     if (heading.Length > 0) {
+                        Flush();
                         if (hashes == 1 && chapters.Count == 0 && lines.Count == 0 && bookTitle == name) bookTitle = heading;
                         Save();
                         title = heading;
@@ -640,17 +843,21 @@ public static class Import
                     }
                 }
             }
-            if (!inCodeFence) {
-                if (line is "---" or "***" or "___") continue;
-                if (line.StartsWith("> ")) line = line[2..].TrimStart();
-                else if (line.StartsWith("- ") || line.StartsWith("* ")) line = line[2..].TrimStart();
-                line = MdImage.Replace(line, "$1");
-                line = MdLink.Replace(line, "$1");
-                line = MdInline.Replace(line, "");
-            }
+            if (line is "---" or "***" or "___") { Flush(); continue; }
+            bool item = MdItem.IsMatch(line);
+            bool hardBreak = raw.EndsWith("  ") || line.EndsWith('\\');
+            if (line.StartsWith("> ")) line = line[2..].TrimStart();
+            else if (line.StartsWith("- ") || line.StartsWith("* ")) line = line[2..].TrimStart();
+            line = MdImage.Replace(line, "$1");
+            line = MdLink.Replace(line, "$1");
+            line = MdInline.Replace(line, "").TrimEnd('\\').Trim();
             if (line.Length == 0) continue;
-            if (!inCodeFence && IsHeading(line)) { Save(); title = line; }
-            else lines.AddRange(SplitLong(line));
+            if (IsNamedHeading(line)) { Save(); title = line; continue; }
+            // Source lines in one paragraph wrap softly. Chinese notes often start a new paragraph after a full stop.
+            if (item || paragraph.Length > 0 && EndsSentence(paragraph[^1])) Flush();
+            if (paragraph.Length > 0 && NeedsSpace(paragraph[^1], line[0])) paragraph.Append(' ');
+            paragraph.Append(line);
+            if (hardBreak) Flush();
         }
         Save();
         if (chapters.Count == 0) throw new InvalidDataException("没有找到可阅读的正文。");

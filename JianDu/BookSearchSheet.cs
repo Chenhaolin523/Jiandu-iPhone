@@ -155,7 +155,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         try {
             string dbPath=State.DatabasePath;
             var report=await Task.Run(()=>{
-                using var db=new Library(dbPath);
+                using var db=new Library(dbPath,prepared:true);
                 return ReadingNavigation.SearchBook(book,term,
                     c=>db.ReadChapter(book.Id,c,book.Chapters[c].Url),
                     ct:ct);
@@ -182,6 +182,7 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
         }
     }
 
+    // Bold alone is hard to spot, so matches also get the same background as the sentence being read aloud.
     static NSAttributedString Highlight(string sentence,string term)
     {
         var attr=new NSMutableAttributedString(sentence,new UIStringAttributes {
@@ -197,7 +198,8 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
             if(idx>=0) {
                 attr.AddAttributes(new UIStringAttributes {
                     Font=boldFont,
-                    ForegroundColor=UIColor.Label
+                    ForegroundColor=UIColor.Label,
+                    BackgroundColor=BookTheme.ForOption(0).Spoken
                 },new NSRange(idx,tok.Length));
             }
         }
@@ -234,65 +236,30 @@ sealed class BookSearchSheet : UITableViewController, IUISearchBarDelegate
 
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
-        var cell=table.DequeueReusableCell("bookmatch") ?? new UITableViewCell(UITableViewCellStyle.Default,"bookmatch");
-        cell.Accessory=UITableViewCellAccessory.None;
-        cell.AccessibilityHint=null;
-        if(failure!=null) {
-            cell.ContentConfiguration=UI.Text(failure);
-            cell.AccessoryView=null;
-            cell.SelectionStyle=UITableViewCellSelectionStyle.None;
-            cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel=failure;
-            cell.AccessibilityValue=null;
-            cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-            return cell;
-        }
-        if(searching) {
-            cell.ContentConfiguration=UI.Text("正在搜索全文","请稍候");
-            var spinner=new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium) {IsAccessibilityElement=false};
-            spinner.StartAnimating();
-            cell.AccessoryView=spinner;
-            cell.SelectionStyle=UITableViewCellSelectionStyle.None;
-            cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel="正在搜索全文";
-            cell.AccessibilityValue="请稍候";
-            cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-            return cell;
-        }
-        if(matches.Length==0) {
-            string tip=searchedChapters<totalChapters?"仅搜索了已缓存章节，可打开对应章节后再试":"可尝试更短的关键词";
-            cell.ContentConfiguration=UI.Text("未找到匹配内容",tip);
-            cell.AccessoryView=null;
-            cell.SelectionStyle=UITableViewCellSelectionStyle.None;
-            cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel="未找到匹配内容";
-            cell.AccessibilityValue=tip;
-            cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-            return cell;
-        }
-        var hit=matches[path.Row];
-        var content=UI.Text(hit.Sentence,hit.ChapterTitle);
-        content.AttributedText=Highlight(hit.Sentence,query);
-        cell.ContentConfiguration=content;
-        cell.AccessoryView=null;
-        cell.Accessory=UITableViewCellAccessory.DisclosureIndicator;
-        cell.SelectionStyle=UITableViewCellSelectionStyle.Default;
-        cell.IsAccessibilityElement=true;
-        // Read the matching sentence first, then its chapter title.
-        cell.AccessibilityLabel=hit.Sentence;
-        cell.AccessibilityValue=hit.ChapterTitle;
-        cell.AccessibilityHint="轻点跳转到该位置";
-        cell.AccessibilityTraits=UIAccessibilityTrait.Button;
+        var cell=ListCell.For(table);
+        cell.Show(RowFor(path.Row),table,null);
         return cell;
+    }
+    ListRow RowFor(int index)
+    {
+        if(failure!=null) return new(failure);
+        if(searching) return new("正在搜索全文","请稍候") {Loading=true};
+        if(matches.Length==0) return new("未找到匹配内容",
+            searchedChapters<totalChapters?"仅搜索了已缓存章节，可打开对应章节后再试":"可尝试更短的关键词");
+        var hit=matches[index];
+        // Read the matching sentence first, then its chapter title.
+        return new(hit.Sentence,hit.ChapterTitle,()=>Open(hit)) {Rich=Highlight(hit.Sentence,query),Hint="跳转到该位置"};
+    }
+    void Open(BookMatch hit)
+    {
+        CancelSearch();
+        searchBar.ResignFirstResponder();
+        DismissViewController(UI.Animate,()=>onSelect(hit.Chapter,hit.Row,hit.Offset));
     }
 
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,true);
-        if(searching || !hasSearched || path.Row>=matches.Length) return;
-        var hit=matches[path.Row];
-        CancelSearch();
-        searchBar.ResignFirstResponder();
-        DismissViewController(UI.Animate,()=>onSelect(hit.Chapter,hit.Row,hit.Offset));
+        if(hasSearched && path.Row<Math.Max(1,matches.Length)) RowFor(path.Row).Run?.Invoke();
     }
 }

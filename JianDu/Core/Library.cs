@@ -6,7 +6,7 @@ namespace ReadBox;
 
 public record Position(int Chapter, int Row, long Modified);
 public record Mark(int Chapter, int Row, string Label);
-public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, byte[]? Cover, string Source, long LastOpened = 0)
+public record Entry(string Id, string Title, string Author, string Group, int Count, Position At, long Seconds, string Source, long LastOpened = 0)
 {
     public bool Matches(string query)=>Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
         Author.Contains(query,StringComparison.OrdinalIgnoreCase);
@@ -21,17 +21,23 @@ internal partial class ModelJson : JsonSerializerContext { }
 
 public sealed class Library : IDisposable
 {
+    // Every connection in the app shares one database file. Writers queue here instead of failing with SQLITE_BUSY.
+    static readonly object writing=new();
     readonly SqliteConnection db;
-    public Library(string path)
+    List<Source>? sourceCache;
+    // Pass prepared for extra connections. The first one has already created or upgraded the tables.
+    public Library(string path,bool prepared=false)
     {
         db = new(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false, DefaultTimeout = 5 }.ToString());
         db.Open();
-        Run("PRAGMA busy_timeout=5000");
+        using(var timeout=Command("PRAGMA busy_timeout=5000")) timeout.ExecuteNonQuery();
+        if(prepared) return;
         if(path!=":memory:") Run("PRAGMA journal_mode=WAL");
         Run("""
         CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,title TEXT,author TEXT,grp TEXT DEFAULT '',
           count INTEGER,chapter INTEGER DEFAULT 0,rownum INTEGER DEFAULT 0,modified INTEGER DEFAULT 0,
-          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER NOT NULL DEFAULT 0);
+          seconds INTEGER DEFAULT 0,cover BLOB,source TEXT,body BLOB,opened INTEGER NOT NULL DEFAULT 0,
+          added INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS chapter_text(id TEXT,idx INTEGER,url TEXT,body BLOB NOT NULL,PRIMARY KEY(id,idx));
         CREATE TABLE IF NOT EXISTS marks(id TEXT,chapter INTEGER,rownum INTEGER,label TEXT,PRIMARY KEY(id,chapter,rownum));
         CREATE TABLE IF NOT EXISTS sources(url TEXT PRIMARY KEY,json TEXT);
@@ -42,16 +48,18 @@ public sealed class Library : IDisposable
         CREATE TABLE IF NOT EXISTS search_history(scope TEXT NOT NULL,term TEXT NOT NULL,modified INTEGER NOT NULL,
           PRIMARY KEY(scope,term));
         """);
+        bool Missing(string table,string column)=>!Rows($"PRAGMA table_info({table})",r=>r.GetString(1))
+            .Contains(column,StringComparer.OrdinalIgnoreCase);
         // Freeze the old progress timestamp once. Later sync and playback must not look like opens.
-        bool MissingOpened(string table)=>!Rows($"PRAGMA table_info({table})",r=>r.GetString(1))
-            .Contains("opened",StringComparer.OrdinalIgnoreCase);
-        if(MissingOpened("books") || MissingOpened("history")) Atomic(()=>{
+        if(Missing("books","opened") || Missing("history","opened")) Atomic(()=>{
             foreach(string table in new[]{"books","history"}) {
-                if(!MissingOpened(table)) continue;
+                if(!Missing(table,"opened")) continue;
                 Run($"ALTER TABLE {table} ADD COLUMN opened INTEGER NOT NULL DEFAULT 0");
                 Run($"UPDATE {table} SET opened=modified WHERE modified>0");
             }
         });
+        // Only books imported from now on have an arrival time. Existing ones keep their order.
+        if(Missing("books","added")) Run("ALTER TABLE books ADD COLUMN added INTEGER NOT NULL DEFAULT 0");
     }
 
     SqliteCommand Command(string sql, params object?[] args)
@@ -64,7 +72,7 @@ public sealed class Library : IDisposable
     void Run(string sql, params object?[] args)
     {
         using var cmd = Command(sql, args);
-        cmd.ExecuteNonQuery();
+        lock(writing) cmd.ExecuteNonQuery();
     }
     List<T> Rows<T>(string sql, Func<SqliteDataReader,T> map, params object[] args)
     {
@@ -76,94 +84,136 @@ public sealed class Library : IDisposable
     }
     void Atomic(Action body)
     {
-        Run("BEGIN IMMEDIATE");
-        try { body(); Run("COMMIT"); } catch { Run("ROLLBACK"); throw; }
-    }
-    public void Save(Book book)=>Atomic(()=>SaveCore(book));
-    // Same file hash, different chapter boundaries. Match exact text, using the old
-    // reading order to disambiguate repeated short paragraphs.
-    public void ImportLocal(Book book)=>Atomic(()=>{
-        var prior=Rows("SELECT chapter,rownum,modified FROM books WHERE id=@p0 AND source=''",
-            r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),book.Id).SingleOrDefault();
-        if(prior==null) { SaveCore(book);return; }
-        var old=Open(book.Id);
-        var marks=Marks(book.Id);
-        var targets=marks.Select(m=>(m.Chapter,m.Row)).Append((prior.Chapter,prior.Row)).Distinct().ToArray();
-        var starts=new int[old.Chapters.Length];
-        int length=0;
-        for(int c=0;c<starts.Length;c++) {
-            starts[c]=length;
-            length+=old.Chapters[c].Paragraphs.Length+1;
+        lock(writing) {
+            Run("BEGIN IMMEDIATE");
+            try { body(); Run("COMMIT"); } catch { Run("ROLLBACK"); throw; }
         }
-        var hits=new Dictionary<string,List<(int C,int R,int Order)>>();
-        string Text(int c,int r)=>c>=0 && c<starts.Length && r>=0 && r<old.Chapters[c].Paragraphs.Length
-            ?old.Chapters[c].Paragraphs[r]:"";
-        foreach(var (c,r) in targets) hits.TryAdd(Text(c,r),[]);
-        int index=0;
+    }
+    // Serialising a long book takes far longer than writing it, so it happens before the transaction.
+    public void Save(Book book)
+    {
+        var ready=Prepare(book);
+        Atomic(()=>SaveCore(ready));
+    }
+    // Same file hash, different paragraph or chapter boundaries. Match exact text, then a paragraph that
+    // now contains it, using the distance in characters to disambiguate repeated lines.
+    public void ImportLocal(Book book)
+    {
+        var ready=Prepare(book);
+        Atomic(()=>{
+            var prior=Rows("SELECT chapter,rownum,modified FROM books WHERE id=@p0 AND source=''",
+                r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),book.Id).SingleOrDefault();
+            if(prior==null) { SaveCore(ready);return; }
+            var old=Open(book.Id);
+            var marks=Marks(book.Id);
+            (int C,int R) Locate(int c,int r) {
+                long at=0;
+                c=Math.Clamp(c,0,old.Chapters.Length-1);
+                for(int i=0;i<c;i++) at+=Length(old.Chapters[i]);
+                var lines=old.Chapters[c].Paragraphs;
+                r=Math.Clamp(r,0,Math.Max(0,lines.Length-1));
+                at+=old.Chapters[c].Title.Length;
+                for(int i=0;i<r;i++) at+=lines[i].Length;
+                string text=lines.Length==0?"":lines[r];
+                return Find(book,text,at,(line,wanted)=>line==wanted)
+                    ?? (text.Length<4?null:Find(book,text,at,(line,wanted)=>line.Length>wanted.Length && line.Contains(wanted)))
+                    ?? Nearest(book,at);
+            }
+            SaveCore(ready);
+            if(prior.Modified!=0) {
+                var pos=Locate(prior.Chapter,prior.Row);
+                Move(book.Id,pos.C,pos.R);
+            }
+            Run("DELETE FROM marks WHERE id=@p0",book.Id);
+            foreach(var m in marks) {
+                var pos=Locate(m.Chapter,m.Row);
+                Add(book.Id,new Mark(pos.C,pos.R,m.Label));
+            }
+        });
+    }
+    static long Length(Chapter chapter)
+    {
+        long n=chapter.Title.Length;
+        foreach(var line in chapter.Paragraphs) n+=line.Length;
+        return n;
+    }
+    static (int C,int R)? Find(Book book,string text,long at,Func<string,string,bool> same)
+    {
+        if(text.Length==0) return null;
+        (int C,int R)? best=null;
+        long distance=long.MaxValue,start=0;
+        void Try(int c,int r) {
+            long gap=Math.Abs(start-at);
+            if(gap<distance) {distance=gap;best=(c,r);}
+        }
         for(int c=0;c<book.Chapters.Length;c++) {
             var part=book.Chapters[c];
-            if(hits.TryGetValue(part.Title,out var headings)) headings.Add((c,0,index));
-            index++;
-            for(int r=0;r<part.Paragraphs.Length;r++,index++)
-                if(hits.TryGetValue(part.Paragraphs[r],out var matches)) matches.Add((c,r,index));
-        }
-        (int C,int R) Locate(int c,int r) {
-            int order=starts[Math.Clamp(c,0,starts.Length-1)]+1+r;
-            var matches=hits[Text(c,r)];
-            if(matches.Count>0) {
-                var best=matches.MinBy(m=>Math.Abs(m.Order-order));
-                return (best.C,best.R);
+            if(same(part.Title,text)) Try(c,0);
+            start+=part.Title.Length;
+            for(int r=0;r<part.Paragraphs.Length;r++) {
+                if(same(part.Paragraphs[r],text)) Try(c,r);
+                start+=part.Paragraphs[r].Length;
             }
-            for(int i=0;i<book.Chapters.Length;i++) {
-                int size=book.Chapters[i].Paragraphs.Length;
-                if(order<=size || i==book.Chapters.Length-1) return (i,Math.Clamp(order-1,0,size-1));
-                order-=size+1;
+        }
+        return best;
+    }
+    static (int C,int R) Nearest(Book book,long at)
+    {
+        long start=0;
+        for(int c=0;c<book.Chapters.Length;c++) {
+            var part=book.Chapters[c];
+            start+=part.Title.Length;
+            for(int r=0;r<part.Paragraphs.Length;r++) {
+                start+=part.Paragraphs[r].Length;
+                if(start>at) return (c,r);
             }
-            return (0,0);
         }
-        SaveCore(book);
-        if(prior.Modified!=0) {
-            var pos=Locate(prior.Chapter,prior.Row);
-            Move(book.Id,pos.C,pos.R);
-        }
-        Run("DELETE FROM marks WHERE id=@p0",book.Id);
-        foreach(var m in marks) {
-            var pos=Locate(m.Chapter,m.Row);
-            Add(book.Id,new Mark(pos.C,pos.R,m.Label));
-        }
-    });
+        return (book.Chapters.Length-1,Math.Max(0,book.Chapters[^1].Paragraphs.Length-1));
+    }
+    sealed record Prepared(Book Book,byte[] Index,(int Position,string Url,byte[] Data)[] Parts);
+    static byte[] Encode(Chapter chapter)
+    {
+        if(chapter.Paragraphs.Length==0) throw new InvalidDataException("章节为空。");
+        return JsonSerializer.SerializeToUtf8Bytes(chapter.Paragraphs,ModelJson.Default.StringArray);
+    }
     // Old databases still carry inline text. New writes store the index and chapter bodies separately.
-    void SaveCore(Book book)
+    static Prepared Prepare(Book book)
     {
         if (book.Chapters.Length == 0) throw new InvalidDataException("目录为空。");
+        if(book.Source=="" && book.Chapters.Any(c=>c.Paragraphs.Length==0)) throw new InvalidDataException("本地章节为空。");
         var index=book.Chapters.Select(c=>c with { Paragraphs=[] }).ToArray();
-        var data=JsonSerializer.SerializeToUtf8Bytes(book with {Cover=null,Chapters=index},ModelJson.Default.Book);
-        for(int i=0;i<index.Length;i++) {
-            var part=book.Chapters[i];
-            if(part.Paragraphs.Length!=0) SaveChapter(book.Id,i,part);
-            else if(book.Source=="") throw new InvalidDataException("本地章节为空。");
-        }
-        Run("DELETE FROM chapter_text WHERE id=@p0 AND idx>=@p1",book.Id,index.Length);
+        return new(book,JsonSerializer.SerializeToUtf8Bytes(book with {Cover=null,Chapters=index},ModelJson.Default.Book),
+            book.Chapters.Select((c,i)=>(Position:i,Part:c)).Where(x=>x.Part.Paragraphs.Length!=0)
+                .Select(x=>(x.Position,x.Part.Url,Encode(x.Part))).ToArray());
+    }
+    void SaveCore(Prepared ready)
+    {
+        var book=ready.Book;
+        foreach(var (position,url,data) in ready.Parts) StoreChapter(book.Id,position,url,data);
+        Run("DELETE FROM chapter_text WHERE id=@p0 AND idx>=@p1",book.Id,book.Chapters.Length);
         Run("""
-            INSERT INTO books(id,title,author,count,cover,source,body,opened)
-            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,COALESCE((SELECT opened FROM history WHERE id=@p0),0))
+            INSERT INTO books(id,title,author,count,cover,source,body,opened,added)
+            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,COALESCE((SELECT opened FROM history WHERE id=@p0),0),@p7)
             ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,count=excluded.count,
             cover=coalesce(excluded.cover,books.cover),source=excluded.source,body=excluded.body
-            """,book.Id,book.Title,book.Author,book.Chapters.Length,book.Cover,book.Source,data);
+            """,book.Id,book.Title,book.Author,book.Chapters.Length,book.Cover,book.Source,ready.Index,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
     public HashSet<string> ShelfIds()=>Rows("SELECT id FROM books",r=>r.GetString(0)).ToHashSet();
     public Position? ShelfPosition(string id)=>Rows(
         "SELECT chapter,rownum,modified FROM books WHERE id=@p0",
         r=>new Position(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),id).SingleOrDefault();
-    public List<Entry> Shelf() => Rows("SELECT id,title,author,grp,count,chapter,rownum,modified,seconds,cover,source,opened FROM books ORDER BY modified DESC,title",
-        r => new Entry(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
-            new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.IsDBNull(9)? null : (byte[])r[9],r.GetString(10),r.IsDBNull(11)? 0 : r.GetInt64(11)));
-    public void SaveChapter(string id,int index,Chapter chapter)
-    {
-        if(chapter.Paragraphs.Length==0) throw new InvalidDataException("章节为空。");
-        var data=JsonSerializer.SerializeToUtf8Bytes(chapter.Paragraphs,ModelJson.Default.StringArray);
-        Run("INSERT OR REPLACE INTO chapter_text(id,idx,url,body) VALUES(@p0,@p1,@p2,@p3)",id,index,chapter.Url,data);
-    }
+    // Covers can be a megabyte each. Lists ask for one with Cover when a row becomes visible.
+    const string EntryColumns="id,title,author,grp,count,chapter,rownum,modified,seconds,source,opened";
+    static Entry ReadEntry(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),
+        new Position(r.GetInt32(5),r.GetInt32(6),r.GetInt64(7)),r.GetInt64(8),r.GetString(9),r.IsDBNull(10)? 0 : r.GetInt64(10));
+    // Last opened, read or added first.
+    public List<Entry> Shelf() => Rows($"SELECT {EntryColumns} FROM books ORDER BY max(opened,modified,added) DESC,title",ReadEntry);
+    public Entry? FindEntry(string id) => Rows($"SELECT {EntryColumns} FROM books WHERE id=@p0",ReadEntry,id).SingleOrDefault();
+    public byte[]? Cover(string id) => Rows("SELECT cover FROM books WHERE id=@p0 AND cover IS NOT NULL",r=>(byte[])r[0],id).SingleOrDefault();
+    void StoreChapter(string id,int index,string url,byte[] data) =>
+        Run("INSERT OR REPLACE INTO chapter_text(id,idx,url,body) VALUES(@p0,@p1,@p2,@p3)",id,index,url,data);
+    public void SaveChapter(string id,int index,Chapter chapter) => StoreChapter(id,index,chapter.Url,Encode(chapter));
     public string[]? ReadChapter(string id,int index,string url)=>Rows(
         "SELECT body FROM chapter_text WHERE id=@p0 AND idx=@p1 AND url=@p2",
         r=>JsonSerializer.Deserialize((byte[])r[0],ModelJson.Default.StringArray),id,index,url).SingleOrDefault();
@@ -222,19 +272,26 @@ public sealed class Library : IDisposable
         "SELECT id,title,author,source,url,intro,count,chapter,rownum,modified,seconds,opened FROM history ORDER BY opened DESC,title,id",
         r=>new HistoryItem(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
             r.GetString(5),r.GetInt32(6),new Position(r.GetInt32(7),r.GetInt32(8),r.GetInt64(9)),r.GetInt64(10),r.IsDBNull(11)?0:r.GetInt64(11)));
-    public void RestoreHistory(Book book,HistoryItem item) => Atomic(()=> {
+    public void RestoreHistory(Book book,HistoryItem item)
+    {
+        var ready=Prepare(book);
+        Atomic(()=>RestoreCore(ready,item));
+    }
+    void RestoreCore(Prepared ready,HistoryItem item)
+    {
+        var book=ready.Book;
         if(book.Id!=item.Id || book.Source!=item.Source || book.Url!=item.Url)
             throw new InvalidDataException("书籍来源已改变，请重新搜索此书。");
         if(Rows("SELECT id FROM books WHERE id=@p0",r=>r.GetString(0),book.Id).Count!=0)
             throw new InvalidOperationException("此书已在书架中，请直接打开。");
-        SaveCore(book);
+        SaveCore(ready);
         // Audio may have advanced while the updated table of contents was downloading.
         var latest=Rows("SELECT chapter,rownum,modified,seconds,opened FROM history WHERE id=@p0",
             r=>item with {At=new(r.GetInt32(0),r.GetInt32(1),r.GetInt64(2)),Seconds=r.GetInt64(3),LastOpened=r.GetInt64(4)},
             book.Id).SingleOrDefault() ?? throw new InvalidOperationException("此阅读记录已删除。");
         Set(book.Id,new(Math.Clamp(latest.At.Chapter,0,book.Chapters.Length-1),Math.Max(0,latest.At.Row),latest.At.Modified));
         Run("UPDATE books SET seconds=@p1,opened=@p2 WHERE id=@p0",book.Id,latest.Seconds,latest.LastOpened);
-    });
+    }
     public void DeleteHistory(string id) => Run("DELETE FROM history WHERE id=@p0",id);
     public List<string> SearchHistory(string scope,int limit=50) => Rows(
         "SELECT term FROM search_history WHERE scope=@p0 ORDER BY modified DESC,rowid DESC LIMIT @p1",
@@ -261,7 +318,7 @@ public sealed class Library : IDisposable
     public bool DeleteSearchHistory(string scope,string term)
     {
         using var cmd=Command("DELETE FROM search_history WHERE scope=@p0 AND term=@p1",scope,term);
-        return cmd.ExecuteNonQuery()==1;
+        lock(writing) return cmd.ExecuteNonQuery()==1;
     }
     public void ClearSearchHistory(string scope) =>
         Run("DELETE FROM search_history WHERE scope=@p0",scope);
@@ -274,15 +331,23 @@ public sealed class Library : IDisposable
         Run("DELETE FROM chapter_text WHERE id=@p0",id);
         Run("DELETE FROM books WHERE id=@p0",id);
     });
-    public List<Source> Sources() => Rows("SELECT json FROM sources ORDER BY url",r=>Source.Parse(r.GetString(0)).Single());
-    public void SaveSources(IEnumerable<Source> sources) => Atomic(()=> {
-        foreach (var src in sources) Run("INSERT OR REPLACE INTO sources VALUES(@p0,@p1)",src.Url,src.Json);
-    });
+    // Book sources are only written through the main connection, which owns this cache.
+    public List<Source> Sources() => (sourceCache??=Rows("SELECT json FROM sources ORDER BY url",r=>Source.Parse(r.GetString(0)).Single())).ToList();
+    public Source? FindSource(string url) => sourceCache is {} known ? known.Find(s=>s.Url==url)
+        : Rows("SELECT json FROM sources WHERE url=@p0",r=>Source.Parse(r.GetString(0)).Single(),url).SingleOrDefault();
+    public void SaveSources(IEnumerable<Source> sources)
+    {
+        sourceCache=null;
+        Atomic(()=> {
+            foreach (var src in sources) Run("INSERT OR REPLACE INTO sources VALUES(@p0,@p1)",src.Url,src.Json);
+        });
+    }
     public int RemoveInvalidSources(IEnumerable<SourceCheck> checks) =>
         RemoveCheckedSources(checks.Where(x=>x.Status==SourceStatus.Invalid && x.Source.Enabled));
     public int RemoveCheckedSources(IEnumerable<SourceCheck> checks)
     {
         int removed=0;
+        sourceCache=null;
         Atomic(()=>{
             foreach(var item in checks) {
                 using var delete=Command("DELETE FROM sources WHERE url=@p0 AND json=@p1",item.Source.Url,item.Source.Json);
@@ -291,7 +356,11 @@ public sealed class Library : IDisposable
         });
         return removed;
     }
-    public void RemoveSource(string url) => Run("DELETE FROM sources WHERE url=@p0",url);
+    public void RemoveSource(string url)
+    {
+        sourceCache=null;
+        Run("DELETE FROM sources WHERE url=@p0",url);
+    }
     public Snapshot Export() => new(1,Shelf().Select(x=>new Progress(x.Id,x.At,Marks(x.Id).ToArray())).ToArray());
     public void Apply(Snapshot snapshot)
     {
@@ -312,10 +381,11 @@ public sealed class Library : IDisposable
             foreach(var item in items) {
                 string id=item.Book.Id;
                 if(!ids.Add(id)) continue;
-                SaveCore(item.Book);
+                SaveCore(Prepare(item.Book));
                 Group(id,item.Group);
                 Set(id,item.At);
-                Run("UPDATE books SET opened=@p1,seconds=@p2 WHERE id=@p0",id,item.Opened??item.At.Modified,item.Seconds);
+                long opened=item.Opened??item.At.Modified;
+                Run("UPDATE books SET opened=@p1,seconds=@p2,added=@p1 WHERE id=@p0",id,opened,item.Seconds);
                 foreach(var mark in item.Marks) Add(id,mark);
                 added++;
             }

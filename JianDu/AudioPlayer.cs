@@ -30,7 +30,9 @@ sealed class AudioPlayer
     SpeechEvents? synthDelegate;
     AVSpeechUtterance? current;
     CancellationTokenSource? loading;
-    NSTimer? sleep,idleRelease;
+    NSTimer? sleep,idleRelease,settingsChange;
+    int sleepMinutes;
+    (int Chapter,int Row,int Start,int End)? sentence;
     long speechSession,deadline,pausedAtMs,lastAutoResume,sampleTime,listenStarted;
     int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes,sampleOffset,utteranceOrigin;
     double measuredRate;
@@ -64,6 +66,47 @@ sealed class AudioPlayer
     public event Action? StateChanged;
     public event Action<Book,int,int,int>? PositionChanged;
     public event Action<string,string>? NoticeRequested;
+    // Raised once per sentence, not once per word.
+    public event Action? SentenceChanged;
+
+    public int SleepMinutes => sleepMinutes;
+    public string SleepLabel => sleepMinutes==0 ? "关闭" : deadline==0 ? $"{sleepMinutes} 分钟，开始朗读后计时"
+        : $"还剩约 {Math.Max(1,(deadline-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+59_999)/60_000)} 分钟";
+    // One countdown for this listening session. It is not a standing preference.
+    public void SetSleep(int minutes)
+    {
+        CancelSleep();
+        sleepMinutes=minutes;
+        if(speaking) StartSleep();
+    }
+    void StartSleep()
+    {
+        if(sleepMinutes==0 || deadline!=0) return;
+        deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+sleepMinutes*60_000L;
+        sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(sleepMinutes),_=>{
+            // Nothing to stop while paused. The next tap on Play should simply play.
+            if(paused) CancelSleep(); else Expired();
+        });
+    }
+    void CancelSleep()
+    {
+        sleep?.Invalidate();sleep?.Dispose();sleep=null;
+        deadline=0;
+        sleepMinutes=0;
+    }
+    // Queued utterances keep the rate and voice they were created with, so rebuild the queue at the current word.
+    // Several quick adjustments cause one restart.
+    public void ApplySpeechSettings()
+    {
+        measuredRate=0;
+        settingsChange?.Invalidate();settingsChange?.Dispose();settingsChange=null;
+        if(!speaking) return;
+        if(paused) { needsRestart=true; return; }
+        settingsChange=NSTimer.CreateScheduledTimer(TimeSpan.FromMilliseconds(400),_=>{
+            settingsChange=null;
+            if(IsPlaying && loading==null && !interrupted) Speak(Row,first:true,startAt:Offset);
+        });
+    }
 
 #if READBOX_PREVIEW
     internal List<(int Chapter,int Row)>? SpokenRows;
@@ -247,7 +290,7 @@ sealed class AudioPlayer
     void RecordListenTime()
     {
         if(listenStarted!=0 && CurrentBook!=null)
-            Db.Count(CurrentBook.Id,(Environment.TickCount64-listenStarted)/1000);
+            Persist(db=>db.Count(CurrentBook.Id,(Environment.TickCount64-listenStarted)/1000));
         listenStarted=0;
     }
     void SavePosition(int c,int n,bool force=false)
@@ -261,7 +304,7 @@ sealed class AudioPlayer
         if(c!=Chapter || n!=Row) Offset=0;
         Chapter=c;
         Row=n;
-        Db.Move(CurrentBook.Id,c,n);
+        Persist(db=>db.Move(CurrentBook.Id,c,n));
         NotifyPosition();
         NotifyState();
     }
@@ -321,16 +364,20 @@ sealed class AudioPlayer
     }
     bool Expired()
     {
-        if(deadline==0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<deadline) return false;
-        Stop();UI.Say("定时已结束");return true;
+        // The timer can fire a moment before the wall clock reaches the deadline.
+        if(deadline==0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<deadline-1000) return false;
+        Stop();UI.Report("定时已结束");return true;
     }
     public void Resume()
     {
-        if(!paused || interrupted || !speaking || CurrentBook==null || Expired() || !Activate()) return;
+        if(!paused || interrupted || !speaking || CurrentBook==null) return;
+        // The countdown ran out during the pause. Playing again is a new decision, so it starts without one.
+        if(deadline!=0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline) CancelSleep();
+        if(!Activate()) return;
         CancelIdleRelease();
         paused=false;
         listenStarted=Environment.TickCount64;
-        Db.RecordHistory(CurrentBook,Chapter,Row);
+        Persist(db=>db.RecordHistory(CurrentBook,Chapter,Row));
         UpdateNowPlaying();
         NotifyState();
         if(loading==null && (needsRestart || synth==null || synth.ContinueSpeaking()!=true))
@@ -356,12 +403,8 @@ sealed class AudioPlayer
         retryCount=0;
         rapidAutoResumes=0;
         listenStarted=Environment.TickCount64;
-        Db.RecordHistory(book,Chapter,Row);
-        int minutes=Screens.Minutes[Screens.Option("sleep",Screens.Minutes.Length)];
-        if(minutes>0) {
-            deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+minutes*60000L;
-            sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(minutes),_=>{Stop();UI.Say("定时已结束");});
-        }
+        Persist(db=>db.RecordHistory(book,Chapter,Row));
+        StartSleep();
         Speak(Row,first:true,announceChapter:Row==0 && Offset==0,startAt:Offset);
     }
     async Task LoadAndStartAsync(Book book,int c,int n,int startAt)
@@ -402,7 +445,7 @@ sealed class AudioPlayer
         EnqueueMore(s,first,announceChapter,Offset);
         if(queue.Count==0) {
             if(Chapter+1<CurrentBook.Chapters.Length) JumpChapter(Chapter+1,listening:true);
-            else { Stop(); UI.Say("已读完全书"); }
+            else { Stop(); UI.Report("已读完全书"); }
             return;
         }
         UpdateNowPlaying();
@@ -445,6 +488,11 @@ sealed class AudioPlayer
         int pos=(int)range.Location+utteranceOrigin;
         if(pos<0 || pos>=Lines[Row].Length) return;
         Offset=pos;
+        if(sentence is not {} known || known.Chapter!=Chapter || known.Row!=Row || pos<known.Start || pos>=known.End) {
+            var (start,end)=ReadingNavigation.SentenceRange(Lines[Row],pos);
+            sentence=(Chapter,Row,start,end);
+            SentenceChanged?.Invoke();
+        }
         long now=Environment.TickCount64;
         if(sampleTime!=0 && pos>sampleOffset && now-sampleTime>1000) {
             double speed=ReadingNavigation.Length(Lines[Row].AsSpan(sampleOffset,pos-sampleOffset))*1000/(now-sampleTime);
@@ -498,7 +546,7 @@ sealed class AudioPlayer
             if(queue.Count>0) return;
         }
         if(Chapter+1<CurrentBook.Chapters.Length) JumpChapter(Chapter+1,listening:true);
-        else { Stop(); UI.Say("已读完全书"); }
+        else { Stop(); UI.Report("已读完全书"); }
     }
     internal void OnSpeechCancelled(long sid,AVSpeechUtterance u)
     {
@@ -509,7 +557,7 @@ sealed class AudioPlayer
     {
         if(CurrentBook is not {} book) return;
         if(targetChapter<0 || targetChapter>=book.Chapters.Length) {
-            if(!listening) UI.Say(targetChapter<0?"已是第一章":"已是最后一章");
+            if(!listening) UI.Report(targetChapter<0?"已是第一章":"已是最后一章");
             return;
         }
         // Cancel any in-flight chapter load so consecutive Next/Previous chapter taps always take effect.
@@ -529,8 +577,8 @@ sealed class AudioPlayer
             Chapter=targetChapter;
             Row=0;
             Offset=0;
-            Db.Move(book.Id,Chapter,0);
-            Db.RecordHistory(book,Chapter,0);
+            Persist(db=>db.Move(book.Id,Chapter,0));
+            Persist(db=>db.RecordHistory(book,Chapter,0));
             NotifyPosition();
             UpdateNowPlaying();
             NotifyState();
@@ -585,7 +633,7 @@ sealed class AudioPlayer
             if(target is not {} to) {
                 if(!wasPlaying) {
                     string edge=unit==Jump.Bookmark?"这个方向没有书签":forward?"已到书末":"已到书首";
-                    Dispatch(()=>UI.Say(edge));
+                    Dispatch(()=>UI.Report(edge));
                 }
                 return;
             }
@@ -597,8 +645,8 @@ sealed class AudioPlayer
             Chapter=to.Chapter;
             Row=Math.Clamp(to.Row,0,Math.Max(0,book.Chapters[Chapter].Paragraphs.Length-1));
             Offset=Math.Clamp(to.Offset,0,Math.Max(0,book.Chapters[Chapter].Paragraphs[Row].Length-1));
-            Db.Move(book.Id,Chapter,Row);
-            Db.RecordHistory(book,Chapter,Row);
+            Persist(db=>db.Move(book.Id,Chapter,Row));
+            Persist(db=>db.RecordHistory(book,Chapter,Row));
             moved=true;
             NotifyPosition();
             UpdateNowPlaying();
@@ -618,7 +666,7 @@ sealed class AudioPlayer
         } catch(Exception ex) {
             if(loading!=task) return;
             if(!task.IsCancellationRequested) NoticeRequested?.Invoke("无法跳转",ex.Message);
-            else Dispatch(()=>UI.Say("跳转已超时"));
+            else Dispatch(()=>UI.Report("跳转已超时"));
         } finally {
             if(loading==task) {
                 loading=null;
@@ -631,7 +679,9 @@ sealed class AudioPlayer
     void Stop(bool deactivateSession,bool clearBook)
     {
         CancelIdleRelease();
-        sleep?.Invalidate();sleep?.Dispose();sleep=null;deadline=0;
+        settingsChange?.Invalidate();settingsChange?.Dispose();settingsChange=null;
+        // Starting at another paragraph passes through here too and must keep the running countdown.
+        if(deactivateSession) CancelSleep();
         if(loading is {} request) { loading=null; pendingChapter=null; request.Cancel(); }
         RecordListenTime();
         speaking=false;paused=false;resumeAfterCall=false;interrupted=false;needsRestart=false;

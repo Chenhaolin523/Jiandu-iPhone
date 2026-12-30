@@ -59,15 +59,22 @@ public static class ReadingNavigation
             if(i+1<text.Length) yield return i+1;
         }
     }
-    public static string SentenceAt(string text,int offset)
+    // The sentence around an offset, as a range that the reader can highlight.
+    public static (int Start,int End) SentenceRange(string text,int offset)
     {
-        if(string.IsNullOrWhiteSpace(text)) return "";
+        if(text.Length==0) return (0,0);
         int pos=Math.Clamp(offset,0,text.Length-1);
         int start=0,end=text.Length;
         foreach(int at in Sentences(text)) {
             if(at<=pos) start=at;
             else { end=at; break; }
         }
+        return (start,end);
+    }
+    public static string SentenceAt(string text,int offset)
+    {
+        if(string.IsNullOrWhiteSpace(text)) return "";
+        var (start,end)=SentenceRange(text,offset);
         return text[start..end].Trim();
     }
     static bool TryFuzzyMatch(ReadOnlySpan<char> text,string needle,out int startIndex,out int score)

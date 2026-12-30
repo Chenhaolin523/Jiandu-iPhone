@@ -23,6 +23,7 @@ public class ReaderScene : UIWindowSceneDelegate
     public override void WillConnect(UIScene scene, UISceneSession session, UISceneConnectionOptions options)
     {
         Window = new UIWindow((UIWindowScene)scene);
+        UI.Window=Window;
         bool libraryReady=false;
         try {
             SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
@@ -38,12 +39,12 @@ public class ReaderScene : UIWindowSceneDelegate
             var tabs = new RootTabController();
             UINavigationController Tab(Page page,string icon) {
                 var nav=new UINavigationController(page) {
-                    TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon),0)
+                    TabBarItem = new UITabBarItem(page.Title,UIImage.GetSystemImage(icon) ?? UIImage.GetSystemImage("magnifyingglass"),0)
                 };
                 nav.NavigationBar.PrefersLargeTitles=true;
                 return nav;
             }
-            tabs.AttachNavigationControllers([Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"safari"),
+            tabs.AttachNavigationControllers([Tab(Screens.Shelf(),"books.vertical"),Tab(Screens.Discover(),"sparkle.magnifyingglass"),
                                               Tab(Screens.Settings(),"gearshape")]);
             Window.RootViewController = tabs;
         } catch (Exception ex) {
@@ -79,27 +80,13 @@ public class ReaderScene : UIWindowSceneDelegate
             tabs.SelectedIndex=0;
             nav.PopToRootViewController(false);
         }
-        shelf.Work("正在读取外部书籍",async ct=>{
-            int count=0;
-            var failures=new List<string>();
-            foreach(var url in urls) {
-                ct.ThrowIfCancellationRequested();
-                try {
-                    await Screens.ImportDocument(url,ct);
-                    count++;
-                } catch(Exception ex) when(ex is not OperationCanceledException) {
-                    failures.Add($"{url.LastPathComponent}，{ex.Message}");
-                }
-            }
-            string summary=$"已导入 {count} 本书"+(failures.Count==0?"":$"，{failures.Count} 本失败");
-            if(count>0) UI.SuccessHaptic();
-            string detail=string.Join("\n",failures);
+        Screens.ImportMany(shelf,urls,(summary,detail)=>{
             if(keepPage || HasPresentation(tabs,nav) || nav.TopViewController!=shelf || tabs.SelectedViewController!=nav) {
                 shelf.ImportResult=(summary,detail);
-                UI.Say(summary+"，可在书架查看");
+                UI.Report(summary+"，可在书架查看");
             } else {
                 shelf.ImportResult=null;
-                shelf.Notice(summary,detail);
+                if(detail=="") UI.Report(summary); else shelf.Notice(summary,detail);
             }
             if(shelf.IsViewLoaded) shelf.Refresh();
         });
@@ -119,6 +106,18 @@ static class State
     public static string DatabasePath="";
     public static Func<bool>? MagicTap;
     public static Library Db = null!;
+    static bool saveFailed;
+    // Speech callbacks and scrolling save progress. A full disk must not take the book or the app down with it.
+    public static void Persist(Action<Library> save)
+    {
+        try {
+            save(Db);
+            saveFailed=false;
+        } catch(Microsoft.Data.Sqlite.SqliteException) {
+            if(!saveFailed) UI.Report("进度未能保存，请检查储存空间");
+            saveFailed=true;
+        }
+    }
     public static NSUserDefaults Prefs => NSUserDefaults.StandardUserDefaults;
     public static readonly HttpClient Http = Transport.Client();
     public static readonly Online Web = new(Http,Transform);

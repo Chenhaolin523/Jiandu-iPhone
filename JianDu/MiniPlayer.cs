@@ -32,7 +32,7 @@ sealed class MiniPlayerBar : UIView
     };
     readonly UILabel subtitleLabel=new() {
         Font=UIFont.PreferredCaption1 ?? UI.BodyFont,
-        TextColor=UIColor.SecondaryLabel,
+        TextColor=UI.DetailColor,
         Lines=1,
         LineBreakMode=UILineBreakMode.TailTruncation,
         AdjustsFontForContentSizeCategory=true,
@@ -96,7 +96,7 @@ sealed class MiniPlayerBar : UIView
         titleButton.TouchUpInside+=(_,_)=>OpenReader?.Invoke();
 
         playButton.AccessibilityIdentifier="miniplayer.play";
-        playButton.AccessibilityHint="向上轻扫快进，向下轻扫快退";
+        playButton.AccessibilityHint="调整数值可快进或快退";
         playButton.TouchUpInside+=(_,_)=>AudioPlayer.Shared.Toggle();
         playButton.Adjust=forward=>{
             if(!AudioPlayer.Shared.HasBook || AudioPlayer.Shared.IsBusy || AudioPlayer.Shared.Interrupted) return;
@@ -165,6 +165,14 @@ sealed class MiniPlayerBar : UIView
         Refresh();
     }
 
+#if READBOX_TAB_ACCESSORY
+    // The accessory already supplies shape, material and shadow.
+    public void JoinSystemAccessory()
+    {
+        backdrop.Hidden=true;
+        card.Layer.ShadowOpacity=0;
+    }
+#endif
     public override void LayoutSubviews()
     {
         base.LayoutSubviews();
@@ -197,21 +205,23 @@ sealed class MiniPlayerBar : UIView
         var player=AudioPlayer.Shared;
         coverView.Hidden=UI.Large || (Bounds.Width>0 && Bounds.Width<375) || !player.HasBook;
         if(player.CurrentBook is {} book) {
-            coverView.Image=BookArt.Cover(book.Id,book.Title,book.Cover,30f,42f);
+            coverView.Image=BookArt.Cover(book.Id,book.Title,()=>State.Db.Cover(book.Id),30f,42f);
             string chapterTitle=book.Chapters[player.Chapter].Title;
             titleLabel.Text=book.Title;
             titleLabel.TextColor=UIColor.Label;
             subtitleLabel.Text=chapterTitle;
             subtitleLabel.Hidden=UI.Large;
             titleButton.Enabled=true;
-            titleButton.AccessibilityLabel=$"现在朗读，{book.Title}";
+            titleButton.AccessibilityLabel=$"{(player.IsPlaying?"正在朗读":"已暂停")}，{book.Title}";
+            // Voice Control users say what they can see.
+            titleButton.SetInputLabels(book.Title,chapterTitle,"打开正文");
             titleButton.AccessibilityValue=chapterTitle;
-            titleButton.AccessibilityHint="轻点打开正文页";
+            titleButton.AccessibilityHint="打开正文";
             titleButton.AccessibilityTraits=UIAccessibilityTrait.Button;
         } else {
             coverView.Image=null;
             titleLabel.Text="未播放";
-            titleLabel.TextColor=UIColor.SecondaryLabel;
+            titleLabel.TextColor=UI.DetailColor;
             subtitleLabel.Text="";
             subtitleLabel.Hidden=true;
             titleButton.Enabled=false;
@@ -243,6 +253,10 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     const float BarHeight=68f;
     NSLayoutConstraint? playerBottom;
     bool barVisible=true;
+#if READBOX_TAB_ACCESSORY
+    // Trial build only: the system places the player and draws its glass on iOS 26 and later.
+    UITabAccessory? accessory;
+#endif
 
     public MiniPlayerBar MiniBar => miniBar;
 
@@ -250,6 +264,17 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     {
         base.ViewDidLoad();
         var root=View!;
+        miniBar.OpenReader=OpenCurrentBook;
+        AudioPlayer.Shared.StateChanged+=OnAudioChanged;
+        AudioPlayer.Shared.NoticeRequested+=OnAudioNotice;
+        ViewControllerSelected+=(_,_)=>UpdateMiniBarVisibility();
+#if READBOX_TAB_ACCESSORY
+        if(OperatingSystem.IsIOSVersionAtLeast(26)) {
+            miniBar.JoinSystemAccessory();
+            accessory=new UITabAccessory(miniBar);
+            return;
+        }
+#endif
         root.AddSubview(miniBar);
         // UIKit can attach or replace the system tab bar after ViewDidLoad.
         // Constrain only to the player's own parent, never to UIKit's transient bar.
@@ -260,10 +285,6 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
             playerBottom,
             miniBar.HeightAnchor.ConstraintGreaterThanOrEqualTo(BarHeight)
         ]);
-        miniBar.OpenReader=OpenCurrentBook;
-        AudioPlayer.Shared.StateChanged+=OnAudioChanged;
-        AudioPlayer.Shared.NoticeRequested+=OnAudioNotice;
-        ViewControllerSelected+=(_,_)=>UpdateMiniBarVisibility();
     }
     public void AttachNavigationControllers(UINavigationController[] controllers)
     {
@@ -308,6 +329,15 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         var activeTop=incoming ?? (SelectedViewController as UINavigationController)?.TopViewController;
         bool show=activeTop!=null && !activeTop.HidesBottomBarWhenPushed && AudioPlayer.Shared.HasActiveSession;
         barVisible=show;
+#if READBOX_TAB_ACCESSORY
+        // Remove it before a page with its own toolbar arrives. Apps have reported the two overlapping on iOS 26.
+        if(OperatingSystem.IsIOSVersionAtLeast(26) && accessory!=null) {
+            miniBar.Hidden=false;
+            miniBar.AccessibilityElementsHidden=false;
+            if(show!=(BottomAccessory!=null)) SetBottomAccessory(show?accessory:null,UI.Animate);
+            return;
+        }
+#endif
         miniBar.Hidden=!show;
         miniBar.AccessibilityElementsHidden=!show;
         if(IsViewLoaded) View?.SetNeedsLayout();

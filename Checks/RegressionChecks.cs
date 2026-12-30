@@ -503,6 +503,10 @@ static class RegressionChecks
             allHits.SearchedChapters==2,"不截断前 200 条，逐句返回同段命中并检索末章缓存");
         check(ReadingNavigation.SearchBook(longSearch,"火海").Matches.Length==0 &&
             ReadingNavigation.SearchBook(longSearch,"灯火 海边").Matches.Length==320,"多词及模糊检索不会跨句拼出结果");
+        check(ReadingNavigation.SentenceRange("第一句。“第二句！”第三句。",6)==(4,10) && ReadingNavigation.SentenceRange("",3)==(0,0),
+            "朗读高亮取得当前整句的范围");
+        ImportShapes(folder,check);
+        ShelfOrder(check);
         using(var cancelled=new CancellationTokenSource()) {
             cancelled.Cancel();
             bool stopped=false;
@@ -562,5 +566,66 @@ static class RegressionChecks
             try {await new Online(real).CheckAll([okSource],cancel.Token); throw new Exception("Expected cancellation");}
             catch(OperationCanceledException) {check(true,"取消检测不返回不完整的清理名单");}
         }
+    }
+
+    static void ImportShapes(string folder,Action<bool,string> check)
+    {
+        check(new[]{"第三回合开始了","第二部分内容比较复杂","第一回见到他，我就知道","Part 3 was harder","5 部手机","第三节课下课后"}
+            .All(x=>!Import.IsNamedHeading(x)) &&
+            new[]{"第一章时光倒流","第三部分：总结","12章启程","Part 3 The Return","chapter 1 the start"}.All(Import.IsNamedHeading),
+            "正文句子不当作标题，无分隔的真实标题仍可识别");
+        var prose=Import.Txt("p","正文数字","第一章 开始\n他说。\n3 个苹果放在桌上\n他数了数。\n2024 年春天的一个早晨\n下雨了。\n1998\n那一年。\n第二章 继续\n完。");
+        check(prose.Chapters.Select(c=>c.Title).SequenceEqual(["第一章 开始","第二章 继续"]),"年份、数量和单独数字留在正文");
+        var lists=Import.Txt("l","清单","第一章 做饭\n1. 准备工具\n2. 打开火\n3. 下锅\n吃饭。\n第二章 洗碗\n1. 放水\n2. 擦干\n好了。");
+        check(lists.Chapters.Length==2 && lists.Chapters[0].Paragraphs.Length==4,"章内编号清单不拆章");
+        var plain=Import.Txt("n","纯数字",string.Concat(Enumerable.Range(1,29).Concat(Enumerable.Range(60,30)).Select(i=>$"{i} 标题{i}\n正文{i}。\n"))+"2024 年那天\n完。");
+        check(plain.Chapters.Length==59 && plain.Chapters[29].Title=="60 标题60","纯数字章名容忍缺章和混入的年份");
+
+        string html=Path.Combine(folder,"wrapped.html");
+        File.WriteAllText(html,"<html><body><h1>第一章\n  海图</h1><p>It was the best of times, it was the\nworst of times.\nIt was the age.</p>\n<p>他把信封翻过来，背面画了一张\n  海图。</p><pre>一行\n二行</pre><h1>第二章</h1><p>完。</p></body></html>");
+        var wrapped=Import.Read(html);
+        check(wrapped.Chapters[0].Title=="第一章海图" && wrapped.Chapters[0].Paragraphs.SequenceEqual([
+            "It was the best of times, it was the worst of times. It was the age.","他把信封翻过来，背面画了一张海图。","一行","二行"]),
+            "HTML 源码换行不拆段，预排版文字保留分行");
+        using(var page=new RulePage("<div id=c>第一段。\n第二段还没\n说完。</div>",null))
+            check(page.Root.Field("#c@text",true)=="第一段。\n第二段还没说完。","在线正文只在句末换行处分段");
+        string md=Path.Combine(folder,"wrapped.md");
+        File.WriteAllText(md,"# 笔记\n\nOne line\nthen another.\n\n1. 第一项\n2. 第二项\n\n中文写在\n两行。\n下一段。\n");
+        check(Import.Read(md).Chapters.Single().Paragraphs.SequenceEqual(["One line then another.","1. 第一项","2. 第二项","中文写在两行。","下一段。"]),
+            "Markdown 软换行合并，清单逐项保留");
+        check(Import.JoinPages([
+            "第一章 海风\n海边的小邮局每天只开两个小时，邮递员总是在天亮以前就到了门\n口，把灯点上。\n一阵海风把门吹开，门上的铜铃响了两声，他抬起头看见一位老人慢慢\n12",
+            "走进来，手里拿着一叠旧明信片。\n老人笑了。\n- 13 -"])==
+            "第一章 海风\n海边的小邮局每天只开两个小时，邮递员总是在天亮以前就到了门口，把灯点上。\n一阵海风把门吹开，门上的铜铃响了两声，他抬起头看见一位老人慢慢走进来，手里拿着一叠旧明信片。\n老人笑了。",
+            "PDF 按版面断开的行和跨页句子重新合并，去掉页码");
+        check(Import.JoinPages(["It was the best of times, it was the age of wis-\ndom, and it was the epoch of the long belief and\nof light."])==
+            "It was the best of times, it was the age of wisdom, and it was the epoch of the long belief and of light.","PDF 英文断词合并");
+
+        // The same file, imported again after its paragraphs were rebuilt.
+        using var db=new Library(":memory:");
+        db.Save(new Book("same","旧","",[new("正文",["甲甲甲甲。","他把信封翻过来，背面","画了一张海图。","乙乙乙乙。"])]));
+        db.Move("same",0,2);
+        db.Add("same",new(0,3,"乙"));
+        db.ImportLocal(new Book("same","新","",[new("正文",["甲甲甲甲。","他把信封翻过来，背面画了一张海图。","乙乙乙乙。"])]));
+        check(db.ShelfPosition("same") is {Chapter:0,Row:1} && db.Marks("same").Single().Row==2,"段落合并后进度和书签落在包含原文的段落");
+    }
+    static void ShelfOrder(Action<bool,string> check)
+    {
+        using var db=new Library(":memory:");
+        db.Save(new Book("a","甲","",[new("一",["正文"])],Cover:[1,2,3]));
+        db.Move("a",0,0);
+        Thread.Sleep(5);
+        db.Save(new Book("b","乙","",[new("一",["正文"])]));
+        check(db.Shelf().Select(e=>e.Id).SequenceEqual(["b","a"]),"新导入的书排在书架最前");
+        var before=db.ShelfPosition("a");
+        Thread.Sleep(5);
+        db.MarkOpened("a");
+        check(db.Shelf()[0].Id=="a" && db.ShelfPosition("a")==before,"打开书籍只更新打开时间，不改变进度时间");
+        check(db.Cover("a")?.Length==3 && db.Cover("b")==null && db.FindEntry("a")?.Title=="甲" && db.FindEntry("无")==null,"按需读取封面和单本信息");
+        var source=Source.Parse("""{"bookSourceName":"源","bookSourceUrl":"https://one.invalid"}""").Single();
+        db.SaveSources([source]);
+        check(db.FindSource(source.Url)?.Name=="源" && db.Sources().Count==1 && db.FindSource("https://none.invalid")==null,"按网址读取单个书源");
+        db.RemoveSource(source.Url);
+        check(db.Sources().Count==0 && db.FindSource(source.Url)==null,"删除书源后缓存同步更新");
     }
 }

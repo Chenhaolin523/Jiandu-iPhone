@@ -121,11 +121,13 @@ partial class Reader
         row=Math.Clamp(row,0,lines.Length-1);
         var path=NSIndexPath.FromRowSection(row,chapter);
         bool smooth=!focus && !alignTop && IsPlayingThisBook && UI.Animate && !UIAccessibility.IsVoiceOverRunning;
-        TableView.ScrollToRow(path,(focus || alignTop)?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,smooth);
+        // Centering a paragraph taller than the page would hide its beginning.
+        double page=TableView.Bounds.Height-TableView.AdjustedContentInset.Top-TableView.AdjustedContentInset.Bottom;
+        bool top=focus || alignTop || TableView.RectForRowAtIndexPath(path).Height>page*.8;
+        TableView.ScrollToRow(path,top?UITableViewScrollPosition.Top:UITableViewScrollPosition.Middle,smooth);
         if(!focusParagraph && row==0 && (focus || alignTop)) {
             TableView.LayoutIfNeeded();
-            var top=TableView.RectForHeaderInSection(chapter).Y;
-            ScrollTo(top);
+            ScrollTo(TableView.RectForHeaderInSection(chapter).Y);
         }
         if(!focus) return;
         if(!UIAccessibility.IsVoiceOverRunning) return;
@@ -154,23 +156,39 @@ partial class Reader
         bool smooth=UI.Animate && !UIAccessibility.IsVoiceOverRunning;
         double targetTop=Math.Clamp(top+(forward?delta:-delta),0,Math.Max(0,TableView.ContentSize.Height-height));
         if(Math.Abs(targetTop-top)<1) {
-            UI.Say(forward?"已到书末":"已到书首");
+            UI.Report(forward?"已到书末":"已到书首");
             return false;
         }
         ScrollTo(targetTop,animated:smooth);
-        double y=targetTop;
+        // While the page slides, the table still reports the old rows.
+        if(smooth) turning=true; else FinishTurn();
+        return true;
+    }
+    bool turning;
+    [Export("scrollViewDidEndScrollingAnimation:")]
+    public void TurnEnded(UIScrollView view)
+    {
+        if(!turning) return;
+        turning=false;
+        if(active) FinishTurn();
+    }
+    void FinishTurn()
+    {
+        double y=TableView.ContentOffset.Y+TableView.AdjustedContentInset.Top;
         var visible=TableView.IndexPathsForVisibleRows?.OrderBy(p=>p.Section).ThenBy(p=>p.Row).ToArray();
-        if(visible is not {Length:>0}) return false;
+        if(visible is not {Length:>0}) return;
         var path=visible.FirstOrDefault(p=>TableView.RectForRowAtIndexPath(p).Y>=y-1)??visible[0];
         if(!ready.Contains(path.Section)) {
             Warm(path.Section);
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
                 new NSString($"{book.Chapters[path.Section].Title}，正在加载"));
-            return true;
+            return;
         }
-        if(!IsPlayingThisBook) { SelectPosition(path.Section,path.Row); State.Db.RecordHistory(book,chapter,row,openedAt); }
+        if(!IsPlayingThisBook) {
+            SelectPosition(path.Section,path.Row);
+            State.Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
+        }
         UIAccessibility.PostNotification(UIAccessibilityPostNotification.PageScrolled,
             new NSString($"{book.Chapters[path.Section].Title}，第 {path.Row+1} 段"));
-        return true;
     }
 }

@@ -10,7 +10,10 @@ static class BookTheme
         UIColor Ink,
         UIColor Muted,
         UIColor Rule,
+        UIColor Spoken,
         UIUserInterfaceStyle InterfaceStyle);
+    // The sentence being read aloud. Body text on each of these stays above 7:1.
+    static readonly UIColor LightSpoken=UIColor.FromRGB(255,232,150),DarkSpoken=UIColor.FromRGB(74,60,10);
 
     // 0: 跟随系统, 1: 浅色, 2: 深色 (OLED), 3: 暖色纸张 (Apple Books Paper)
     public static Palette ForOption(int option) => option switch {
@@ -19,24 +22,28 @@ static class BookTheme
             UIColor.FromRGB(28,28,30),
             UIColor.FromRGB(110,110,115),
             UIColor.FromRGBA(60,60,67,38),
+            LightSpoken,
             UIUserInterfaceStyle.Light),
         2 => new(
             UIColor.FromRGB(14,14,16),
             UIColor.FromRGB(229,229,234),
             UIColor.FromRGB(142,142,147),
             UIColor.FromRGBA(255,255,255,36),
+            DarkSpoken,
             UIUserInterfaceStyle.Dark),
         3 => new(
             UIColor.FromRGB(248,241,227),
             UIColor.FromRGB(56,43,31),
             UIColor.FromRGB(124,104,84),
             UIColor.FromRGBA(92,70,48,46),
+            UIColor.FromRGB(246,214,130),
             UIUserInterfaceStyle.Light),
         _ => new(
             UIColor.SystemBackground,
             UIColor.Label,
-            UIColor.SecondaryLabel,
+            UI.DetailColor,
             UIColor.Separator,
+            UIColor.FromDynamicProvider(traits=>traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark?DarkSpoken:LightSpoken),
             UIUserInterfaceStyle.Unspecified)
     };
 }
@@ -55,11 +62,13 @@ static class BookArt
     const int MaxCache=80;
 
     // Render an Apple Books-style rounded miniature book cover (real cover or tasteful cloth-bound placeholder).
-    public static UIImage Cover(string key,string title,byte[]? rawCover,float width=44f,float height=60f)
+    // The picture data is requested only when the finished cover is not cached yet.
+    public static UIImage Cover(string key,string title,Func<byte[]?>? load,float width=44f,float height=60f)
     {
-        string cacheKey=$"{key}:{title}:{width}x{height}:{(rawCover?.Length??0)}";
+        string cacheKey=$"{key}\n{title}:{width}x{height}";
         if(cache.TryGetValue(cacheKey,out var hit)) return hit;
         if(cache.Count>=MaxCache) cache.Clear();
+        var rawCover=load?.Invoke();
 
         var size=new CGSize(width,height);
         using var renderer=new UIGraphicsImageRenderer(size);
@@ -127,6 +136,11 @@ static class BookArt
         return image;
     }
 
+    // Call after a book is imported again or removed, since its cover may have changed.
+    public static void Forget(string key)
+    {
+        foreach(var name in cache.Keys.Where(x=>x.StartsWith(key+"\n",StringComparison.Ordinal)).ToArray()) cache.Remove(name);
+    }
     static string FirstGlyph(string title)
     {
         if(string.IsNullOrWhiteSpace(title)) return "";

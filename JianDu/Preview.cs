@@ -47,6 +47,8 @@ static class Preview
             if(shelf.TopViewController is not Reader reader || reader.TableView.VisibleCells.Length==0 ||
                !tabs.MiniBar.Hidden || !tabs.MiniBar.AccessibilityElementsHidden)
                 throw new Exception("Cannot open reader or hide mini player");
+            if(State.Db.ShelfPosition(book.Id)!=saved) throw new Exception("Opening a book changed its progress time");
+            if(shelf.OverrideUserInterfaceStyle!=reader.OverrideUserInterfaceStyle) throw new Exception("Reader bars do not follow the page theme");
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Failed to start audio session");
             await Task.Delay(150);
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Failed to pause audio session");
@@ -150,6 +152,8 @@ static class Preview
             report.Add("Magic Tap responder-chain start/pause/resume controls OK");
             reader.VerifyInterruptions();
             report.Add("Interruption restart, no unsolicited resume and remote control cleanup OK");
+            await reader.VerifyChoices();
+            report.Add("Paragraph choices while listening, highlighted sentence and countdown OK");
             Report("speech-start",string.Join("\n",report));
             await reader.VerifySpeechQueue(progress=>Report("speech-progress",progress));
             report.Add("Silent playback seek and single title plus sentence on paused chapter jump OK");
@@ -158,8 +162,9 @@ static class Preview
             var prefs=Screens.Preferences();
             nav.PushViewController(prefs,false);
             await Verify("settings");
-            var speedPath=Foundation.NSIndexPath.FromRowSection(3,0);
+            var speedPath=Foundation.NSIndexPath.FromRowSection(0,1);
             var speedCell=prefs.TableView.CellAt(speedPath) ?? prefs.GetCell(prefs.TableView,speedPath);
+            if(speedCell.AccessibilityLabel!="朗读速度") throw new Exception("Speed row moved: "+speedCell.AccessibilityLabel);
             if(!speedCell.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
                 throw new Exception("Speed row is not adjustable");
             int beforePct=Screens.SpeechPercent;
@@ -266,13 +271,13 @@ partial class Reader
         if(chapter!=0) throw new Exception("Previous chapter failed");
         if(more.Menu==null) throw new Exception("More toolbar button missing expandable menu");
         if(!playButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable) ||
-           !distanceButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
+           !forwardButton.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Adjustable))
             throw new Exception("Missing adjustable controls");
         if(!string.IsNullOrEmpty(playButton.AccessibilityValue))
             throw new Exception("Play button should not announce jump distance: "+playButton.AccessibilityValue);
         SetDistance((int)Jump.Sentence);
-        distanceButton.AccessibilityIncrement();
-        if(Unit!=Jump.Paragraph || distanceButton.AccessibilityValue!="按段落") throw new Exception("Distance adjustment failed");
+        forwardButton.AccessibilityIncrement();
+        if(Unit!=Jump.Paragraph || forwardButton.AccessibilityValue!="按段落") throw new Exception("Distance adjustment failed");
         if(!string.IsNullOrEmpty(playButton.AccessibilityValue))
             throw new Exception("RefreshDistance leaked value onto play button");
         playButton.AccessibilityIncrement();
@@ -282,6 +287,34 @@ partial class Reader
         if(row!=0 || playButton.AccessibilityValue==afterInc || playButton.AccessibilityValue!="\u200B\u200B")
             throw new Exception("Reverse failed or value did not toggle");
         SetDistance(0);
+    }
+    internal async Task VerifyChoices()
+    {
+        var player=AudioPlayer.Shared;
+        Change(0,0);
+        player.SetSleep(10);
+        Start(0);
+        if(player.SleepMinutes!=10 || !player.SleepLabel.StartsWith("还剩")) throw new Exception("Countdown did not start: "+player.SleepLabel);
+        var path=Foundation.NSIndexPath.FromRowSection(1,0);
+        RowSelected(TableView,path);
+        if(player.Paused || !player.Speaking) throw new Exception("Opening paragraph choices interrupted listening");
+        if(PresentedViewController is not UIAlertController {PreferredStyle:UIAlertControllerStyle.ActionSheet} sheet)
+            throw new Exception("Paragraph choices are not an action sheet");
+        await Task.Delay(600);
+        await sheet.DismissViewControllerAsync(false);
+        UpdateSpoken();
+        if(spoken is not {} mark || mark.Chapter!=0 || mark.End<=mark.Start) throw new Exception("No spoken sentence to highlight");
+        StartAt(0,1);
+        if(player.Row!=1 || player.SleepMinutes!=10) throw new Exception("Starting at a paragraph lost the place or the countdown");
+        long session=player.SessionId;
+        player.ApplySpeechSettings();
+        await Task.Delay(700);
+        if(player.SessionId==session) throw new Exception("New speech settings did not reach the queue");
+        Stop();
+        if(player.SleepMinutes!=0) throw new Exception("Countdown survived the end of the session");
+        if(spoken!=null) UpdateSpoken();
+        if(spoken!=null) throw new Exception("Highlight remained after stopping");
+        Change(0,0);
     }
     internal async Task VerifyPaging()
     {

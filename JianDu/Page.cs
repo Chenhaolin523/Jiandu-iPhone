@@ -41,6 +41,13 @@ static class UI
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,announcement);
         } else UIAccessibility.PostNotification(UIAccessibilityPostNotification.Announcement,new NSString(text));
     }
+    public static UIWindow? Window;
+    // For results that change nothing else on the page. Everyone gets the same words, spoken and on screen.
+    public static void Report(string text,bool queue=false)
+    {
+        Say(text,queue);
+        if(Window!=null) Toast.Show(Window,text);
+    }
     public static void Haptic()
     {
         if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Active) return;
@@ -69,7 +76,7 @@ static class UI
             var alert = UIAlertController.Create(title,text,UIAlertControllerStyle.Alert);
             alert.AddAction(UIAlertAction.Create("好",UIAlertActionStyle.Default,null));
             owner.PresentViewController(alert,Animate,null);
-        }
+        } else Report(string.IsNullOrEmpty(text)?title:$"{title}，{text}");
     }
     public static void Ask(this UIViewController owner,string title,string message,string yes,Action accept,bool destructive=false)
     {
@@ -118,7 +125,8 @@ static class UI
         if (UIAccessibility.IsVoiceOverRunning && table.CellAt(path) is { } cell)
             UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,cell);
     }
-    static readonly UIColor detailColor=UIColor.FromDynamicProvider(traits=>
+    // SecondaryLabel is about 3.4:1 on white. Small text needs 4.5:1.
+    public static readonly UIColor DetailColor=UIColor.FromDynamicProvider(traits=>
         traits.AccessibilityContrast==UIAccessibilityContrast.High ? UIColor.Label :
         traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark ? UIColor.FromRGB(199,199,204) : UIColor.FromRGB(88,88,94));
     public static UIListContentConfiguration Text(string title,string? detail=null)
@@ -135,7 +143,7 @@ static class UI
         content.SecondaryTextProperties.LineBreakMode=UILineBreakMode.WordWrap;
         content.TextToSecondaryTextVerticalPadding=Large?10:5;
         content.SecondaryTextProperties.AdjustsFontForContentSizeCategory=true;
-        content.SecondaryTextProperties.Color=detailColor;
+        content.SecondaryTextProperties.Color=DetailColor;
         int inset=Large?10:16;
         content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(14,inset,14,inset);
         return content;
@@ -233,6 +241,7 @@ sealed class SearchHistoryHeaderView : UITableViewHeaderFooterView
         clearButton.TitleLabel.AdjustsFontForContentSizeCategory=true;
         clearButton.IsAccessibilityElement=true;
         clearButton.AccessibilityLabel="清空搜索历史";
+        clearButton.SetInputLabels("清空","清空搜索历史");
         clearButton.AccessibilityIdentifier="search.history.clear";
         clearButton.TouchUpInside+=(_,_)=>onClear?.Invoke();
 
@@ -281,7 +290,7 @@ sealed class MenuCell : UITableViewCell
         Font=UI.BodyFont,AdjustsFontForContentSizeCategory=true,Lines=0,IsAccessibilityElement=false
     };
     readonly UILabel choiceLabel=new() {
-        Font=UIFont.PreferredSubheadline ?? UI.BodyFont,TextColor=UIColor.SecondaryLabel,
+        Font=UIFont.PreferredSubheadline ?? UI.BodyFont,TextColor=UI.DetailColor,
         AdjustsFontForContentSizeCategory=true,Lines=0,IsAccessibilityElement=false
     };
     readonly UIButton trigger=new(UIButtonType.Custom) {
@@ -334,41 +343,25 @@ sealed class MenuCell : UITableViewCell
         trigger.AccessibilityTraits=UIAccessibilityTrait.Button;
         trigger.AccessibilityLabel=title;
         trigger.AccessibilityValue=value;
-        trigger.AccessibilityHint="轻点弹出选项菜单";
+        trigger.AccessibilityHint="显示可选项";
         trigger.AccessibilityIdentifier=identifier;
         ContentView.BringSubviewToFront(trigger);
     }
 }
 
-sealed class AdjustableCell(UITableViewCellStyle style,string reuse) : UITableViewCell(style,reuse)
-{
-    public Func<bool,string?>? Adjust;
-    void Apply(bool forward)
-    {
-        if(Adjust?.Invoke(forward) is not string value) return;
-        if(ContentConfiguration is UIListContentConfiguration config) {
-            config.SecondaryText=value;
-            ContentConfiguration=config;
-        }
-        AccessibilityValue=value;
-    }
-    public override void AccessibilityIncrement()=>Apply(true);
-    public override void AccessibilityDecrement()=>Apply(false);
-}
-
 class Page : UITableViewController
 {
-    public record Option(string Label,Action Run,bool Destructive=false);
+    public record Option(string Label,Action Run,bool Destructive=false,string? Symbol=null);
     public record MenuChoice(string[] Options,int Selected,Action<int> Choose);
-    record Item(string Name,Action? Run,string? Detail,byte[]? Cover,bool Selected,Option[]? Options=null,string? Symbol=null,Func<bool,string?>? Adjust=null,string? Hint=null,bool Loading=false,MenuChoice? Menu=null,string? BookKey=null,bool Destructive=false);
     sealed class Section(string? title)
     {
         public string? Title {get;}=title;
-        public List<Item> Items {get;}=[];
+        public List<ListRow> Items {get;}=[];
     }
     readonly List<Section> sections=[];
     readonly Action<Page> build;
     CancellationTokenSource? busy;
+    bool keepsRunning;
     NSObject? fontObserver,localeObserver,timeObserver,activeObserver;
     readonly bool showsLocalTime;
     (string Name,string? Detail,int Section,int Row)? returnTarget;
@@ -387,19 +380,20 @@ class Page : UITableViewController
         initialTarget=(section,row);
         return this;
     }
-    public void Add(string name,Action? run=null,string? detail=null,byte[]? cover=null,bool selected=false,Option[]? options=null,string? symbol=null,Func<bool,string?>? adjust=null,string? hint=null,bool loading=false,string? bookKey=null,bool destructive=false)
+    public void Add(ListRow row)
     {
         if(sections.Count==0) sections.Add(new Section(null));
-        sections[^1].Items.Add(new(name,run,detail,cover,selected,options,symbol,adjust,hint,loading,BookKey:bookKey,Destructive:destructive));
+        sections[^1].Items.Add(row);
     }
-    public void Menu(string name,string[] options,int selected,Action<int> choose)
-    {
-        if(sections.Count==0) sections.Add(new Section(null));
-        string current=options[Math.Clamp(selected,0,options.Length-1)];
-        sections[^1].Items.Add(new(name,null,current,null,false,Menu:new(options,selected,choose)));
-    }
+    public void Add(string name,Action? run=null,string? detail=null,bool selected=false,Option[]? options=null,string? symbol=null,
+        Func<bool,string?>? adjust=null,string? hint=null,bool loading=false,string? bookKey=null,bool destructive=false)=>
+        Add(new ListRow(name,detail,run) {
+            Selected=selected,Options=options,Symbol=symbol,Adjust=adjust,Hint=hint,Loading=loading,Destructive=destructive,
+            CoverKey=bookKey,CoverData=bookKey==null?null:()=>State.Db.Cover(bookKey)
+        });
+    public void Menu(string name,string[] options,int selected,Action<int> choose)=>
+        Add(new ListRow(name,options[Math.Clamp(selected,0,options.Length-1)]) {Menu=new(options,selected,choose)});
     public void Header(string name) => sections.Add(new Section(name));
-    public void UpdateStatus(string status) { if(busy!=null) NavigationItem.Prompt=status; }
     public void FocusFirst()
     {
         for(int s=0;s<sections.Count;s++) {
@@ -467,6 +461,8 @@ class Page : UITableViewController
         localeObserver?.Dispose();localeObserver=null;
         timeObserver?.Dispose();timeObserver=null;
         activeObserver?.Dispose();activeObserver=null;
+        // An import or export is not tied to the page that started it.
+        if (keepsRunning) return;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
     public void Refresh()
@@ -483,7 +479,7 @@ class Page : UITableViewController
         BeginInvokeOnMainThread(()=>{
             if(ViewIfLoaded?.Window==null || NavigationController?.TopViewController!=this) return;
             if(UIAccessibility.IsVoiceOverRunning && sections.Count>0) {
-                int row=sections[0].Items.FindIndex(item=>item.BookKey==id);
+                int row=sections[0].Items.FindIndex(item=>item.CoverKey==id);
                 if(row>=0) {
                     var path=NSIndexPath.FromRowSection(row,0);
                     TableView.LayoutIfNeeded();
@@ -491,7 +487,7 @@ class Page : UITableViewController
                         UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,cell);
                 }
             }
-            UI.Say($"已将《{title}》恢复到书架",queue:true);
+            UI.Report($"已将《{title}》恢复到书架",queue:true);
         });
     }
     public void Back() => NavigationController?.PopViewController(UI.Animate);
@@ -515,59 +511,20 @@ class Page : UITableViewController
     {
         var list=sections[path.Section].Items;
         var item=list[path.Row];
+        string identifier=$"menu.{Title}.{path.Section}.{path.Row}";
         if(item.Menu is {} menuChoice) {
             var menuCell=table.DequeueReusableCell("menu") as MenuCell
                 ?? new MenuCell(UITableViewCellStyle.Default,"menu");
             menuCell.Configure(item.Name,menuChoice.Options,menuChoice.Selected,idx=>{
                 menuChoice.Choose(idx);
                 Refresh();
-            },$"menu.{Title}.{path.Section}.{path.Row}");
+            },identifier);
             return menuCell;
         }
-        var cell=item.Adjust!=null
-            ? (table.DequeueReusableCell("adjustable") as AdjustableCell ?? new AdjustableCell(UITableViewCellStyle.Default,"adjustable"))
-            : (table.DequeueReusableCell("choice") ?? new UITableViewCell(UITableViewCellStyle.Default,"choice"));
-        if(cell is AdjustableCell adjustable) adjustable.Adjust=forward=>{
-            string? updated=item.Adjust?.Invoke(forward);
-            if(updated!=null && path.Section<sections.Count && path.Row<sections[path.Section].Items.Count)
-                sections[path.Section].Items[path.Row]=sections[path.Section].Items[path.Row] with {Detail=updated};
-            return updated;
-        };
-        var content=UI.Text(item.Name,item.Detail);
-        if(item.Destructive) content.TextProperties.Color=UIColor.SystemRed;
-        if ((item.Cover is {Length:>0} || item.BookKey!=null) && !UI.Large && table.Bounds.Width>=360) {
-            content.Image=BookArt.Cover(item.BookKey??item.Name,item.Name,item.Cover,44f,60f);
-            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(44,60);
-            content.ImageProperties.CornerRadius=6;
-        } else if (item.Symbol is {Length:>0} sym && !UI.Large && table.Bounds.Width>=360) {
-            content.Image=UIImage.GetSystemImage(sym);
-            content.ImageProperties.TintColor=UIColor.SystemBlue;
-            content.ImageProperties.MaximumSize=new CoreGraphics.CGSize(24,24);
-        }
-        cell.ContentConfiguration=content;
-        cell.BackgroundConfiguration=null;
-        if(item.Loading) {
-            var spinner=new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium) {IsAccessibilityElement=false};
-            spinner.StartAnimating();
-            cell.AccessoryView=spinner;
-            cell.Accessory=UITableViewCellAccessory.None;
-        } else {
-            cell.AccessoryView=null;
-            cell.Accessory=item.Selected ? UITableViewCellAccessory.Checkmark
-                : (!item.Destructive && item.Run!=null && item.Adjust==null ? UITableViewCellAccessory.DisclosureIndicator : UITableViewCellAccessory.None);
-        }
-        cell.SelectionStyle=item.Run == null ? UITableViewCellSelectionStyle.None : UITableViewCellSelectionStyle.Default;
-        cell.IsAccessibilityElement=true;
-        cell.AccessibilityIdentifier=$"menu.{Title}.{path.Section}.{path.Row}";
-        cell.AccessibilityLabel=item.Name;
-        cell.AccessibilityValue=item.Detail;
-        cell.AccessibilityHint=item.Hint;
-        var traits=item.Run == null ? UIAccessibilityTrait.StaticText : UIAccessibilityTrait.Button;
-        if(item.Selected) traits|=UIAccessibilityTrait.Selected;
-        if(item.Adjust!=null) traits|=UIAccessibilityTrait.Adjustable;
-        cell.AccessibilityTraits=traits;
-        cell.AccessibilityCustomActions=item.Options?.Select(action=>new UIAccessibilityCustomAction(action.Label,
-            (UIAccessibilityCustomActionHandler)(_=>{Execute(action);return true;}))).ToArray();
+        var cell=ListCell.For(table);
+        cell.Show(item,table,identifier,Execute,updated=>{
+            if(RowAt(path) is {} current && current.Name==item.Name) sections[path.Section].Items[path.Row]=current with {Detail=updated};
+        });
         return cell;
     }
     bool selectingResult;
@@ -579,46 +536,42 @@ class Page : UITableViewController
             if(selectingResult && afterSearch==null) {
                 afterSearch=option;
                 busy.Cancel();
-            } else UI.Say("已有任务正在处理");
+            } else UI.Report("已有任务正在处理");
             return;
         }
         try {option.Run();} catch(Exception ex) {this.Notice("操作未完成",ex.Message);}
     }
-    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CoreGraphics.CGPoint point)
-    {
-        if(path.Section>=sections.Count || path.Row>=sections[path.Section].Items.Count ||
-            sections[path.Section].Items[path.Row].Options is not {} actions) return null;
-        return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create(actions.Select(option=>{
-            var action=UIAction.Create(option.Label,null,null,_=>BeginInvokeOnMainThread(()=>Execute(option)));
-            if(option.Destructive) action.Attributes=UIMenuElementAttributes.Destructive;
-            return action;
-        }).ToArray()));
-    }
+    ListRow? RowAt(NSIndexPath path)=>path.Section<sections.Count && path.Row<sections[path.Section].Items.Count
+        ?sections[path.Section].Items[path.Row]:null;
+    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CoreGraphics.CGPoint point)=>
+        RowAt(path) is {} row?Rows.ContextMenu(row,Execute):null;
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(UITableView table,NSIndexPath path)=>
+        RowAt(path) is {} row?Rows.Swipe(row,Execute):null;
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,false);
-        if (path.Section>=sections.Count || path.Row>=sections[path.Section].Items.Count) return;
-        var item=sections[path.Section].Items[path.Row];
-        if (item.Run==null) return;
+        if (RowAt(path) is not {Run:{} run} item) return;
         returnTarget=(item.Name,item.Detail,path.Section,path.Row);
-        try { item.Run?.Invoke(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
+        try { run(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
-    public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false,int timeoutSeconds=90)
+    public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false,int timeoutSeconds=90,bool keepRunning=false)
     {
-        if (busy!=null) { UI.Say("已有任务正在处理"); return; }
+        if (busy!=null) { UI.Report("已有任务正在处理"); return; }
         using var task = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        bool stopped=false;
         busy=task;
+        keepsRunning=keepRunning;
         selectingResult=streamingSearch;
-        var old=NavigationItem.RightBarButtonItem;
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("取消",UIBarButtonItemStyle.Plain,(_,_)=>task.Cancel());
-        NavigationItem.Prompt=status;
-        UI.Say(status);
+        using var notice=new BusyNotice(this,status,()=>{stopped=true;task.Cancel();});
         try { await action(task.Token); }
-        catch (OperationCanceledException) { if(afterSearch==null && View?.Window!=null) UI.Say("操作已取消或超时"); }
+        catch (OperationCanceledException) {
+            // Leaving the page cancels quietly. A tap on Cancel and a timeout both get an answer.
+            if(stopped) UI.Report("已取消");
+            else if(afterSearch==null && (keepRunning || View?.Window!=null)) UI.Report("操作超时，请重试");
+        }
         catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
         finally {
-            busy=null; selectingResult=false;
-            NavigationItem.RightBarButtonItem=old; NavigationItem.Prompt=null;
+            busy=null; selectingResult=false; keepsRunning=false;
             var next=afterSearch;
             afterSearch=null;
             if(next!=null) BeginInvokeOnMainThread(()=>Execute(next));
@@ -631,15 +584,26 @@ class Page : UITableViewController
             if(UTType.CreateFromExtension(ext) is {} t && !list.Contains(t)) list.Add(t);
         return list.ToArray();
     }
-    public void Pick(bool books,Func<string,CancellationToken,Task> selected,bool backup=false,bool sources=false)
+    // The picker hands over copies, so several books can be imported one after another.
+    public void PickBooks(Action<NSUrl[]> selected)
     {
-        UTType[] types=sources?[UTTypes.Json,UTTypes.PlainText,UTTypes.Zip]:backup?[UTTypes.Zip]:books?BookTypes():[UTTypes.Json,UTTypes.PlainText];
-        var picker=new UIDocumentPickerViewController(types,true);
+        var picker=new UIDocumentPickerViewController(BookTypes(),true) {AllowsMultipleSelection=true};
+        Present(picker,urls=>selected(urls));
+    }
+    public void Pick(Func<string,CancellationToken,Task> selected,bool backup=false,bool sources=false)
+    {
+        UTType[] types=sources?[UTTypes.Json,UTTypes.PlainText,UTTypes.Zip]:backup?[UTTypes.Zip]:[UTTypes.Json,UTTypes.PlainText];
+        Present(new UIDocumentPickerViewController(types,true),urls=>{
+            if(urls[0].Path is string path) Work("正在读取文件",ct=>selected(path,ct),keepRunning:true);
+        });
+    }
+    void Present(UIDocumentPickerViewController picker,Action<NSUrl[]> selected)
+    {
         picker.DidPickDocumentAtUrls+=(_,args)=> {
-            if (args.Urls.FirstOrDefault()?.Path is not string path) return;
-            void Process()=>Work("正在读取文件",ct=>selected(path,ct));
-            if (picker.PresentingViewController!=null) picker.DismissViewController(false,Process);
-            else BeginInvokeOnMainThread(Process);
+            var urls=args.Urls;
+            if (urls.Length==0) return;
+            if (picker.PresentingViewController!=null) picker.DismissViewController(false,()=>selected(urls));
+            else BeginInvokeOnMainThread(()=>selected(urls));
         };
         PresentViewController(picker,UI.Animate,null);
     }

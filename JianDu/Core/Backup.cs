@@ -19,7 +19,7 @@ public static class Backup
         int count=0;
         long remaining=TotalLimit;
         foreach(var entry in db.Shelf()) {
-            var book=db.Open(entry.Id) with {Cover=entry.Cover};
+            var book=db.Open(entry.Id) with {Cover=db.Cover(entry.Id)};
             var item=new SavedBook(book,entry.Group,entry.At,entry.Seconds,db.Marks(entry.Id).ToArray(),entry.LastOpened);
             var data=JsonSerializer.SerializeToUtf8Bytes(item,BackupJson.Default.SavedBook);
             if (data.Length>BookLimit || (remaining-=data.Length)<0 || count>=2000)

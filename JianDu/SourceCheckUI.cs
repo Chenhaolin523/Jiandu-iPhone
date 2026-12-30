@@ -34,7 +34,7 @@ sealed class SourceCheckSheet : UIViewController
     readonly UILabel hintLabel=new() {
         Text="正在检测规则完整性与入口响应，请稍候",
         Font=UIFont.PreferredFootnote ?? UI.BodyFont,
-        TextColor=UIColor.SecondaryLabel,
+        TextColor=UI.DetailColor,
         Lines=0,
         TextAlignment=UITextAlignment.Center,
         AdjustsFontForContentSizeCategory=true,
@@ -45,6 +45,8 @@ sealed class SourceCheckSheet : UIViewController
     readonly CancellationTokenSource cts;
     readonly int total;
     int displayed;
+    // Tells a tap on Cancel apart from the overall time limit.
+    public bool Cancelled {get;private set;}
 
     public SourceCheckSheet(int totalCount,CancellationTokenSource cancellation)
     {
@@ -75,6 +77,7 @@ sealed class SourceCheckSheet : UIViewController
     {
         if(!cancelButton.Enabled) return;
         cancelButton.Enabled=false;
+        Cancelled=true;
         cts.Cancel();
     }
 
@@ -129,9 +132,8 @@ sealed class SourceCheckSheet : UIViewController
         float fraction=Math.Clamp((float)done/safeTotal,0f,1f);
         progressBar.SetProgress(fraction,animated:false);
         string text=$"{done}/{safeTotal}";
-        progressBar.AccessibilityValue=text;
+        progressBar.AccessibilityValue=$"已完成 {done} 个，共 {safeTotal} 个";
         countLabel.Text=text;
-        countLabel.AccessibilityLabel=$"已完成 {done} / {safeTotal}";
     }
 }
 
@@ -189,10 +191,16 @@ sealed class SourceCheckDetailPage : UITableViewController
     }
     public override void ViewWillDisappear(bool animated)
     {
-        activeCheck?.Cancel();
+        StopCheck();
         base.ViewWillDisappear(animated);
     }
 
+    void StopCheck()
+    {
+        var request=activeCheck;
+        activeCheck=null;
+        request?.Cancel();
+    }
     static string StatusLabel(SourceStatus status)=>status switch {
         SourceStatus.Reachable=>"可访问",
         SourceStatus.Invalid=>"无效",
@@ -230,7 +238,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(selectedUrls.Count==0) return;
         int count=selectedUrls.Count;
         this.Ask($"删除选中的 {count} 个书源？","删除后对应书籍未缓存的章节将无法加载。","删除",()=>{
-            activeCheck?.Cancel();
+            StopCheck();
             int removed=Db.RemoveCheckedSources(items.Where(x=>selectedUrls.Contains(x.Source.Url)));
             var remaining=Db.Sources().ToDictionary(s=>s.Url);
             items.RemoveAll(x=>!remaining.ContainsKey(x.Source.Url));
@@ -243,7 +251,7 @@ sealed class SourceCheckDetailPage : UITableViewController
             onMutated();
             ReloadAll();
             if(removed>0) UI.SuccessHaptic();
-            UI.Say($"已删除 {removed} 个书源"+(count>removed?"，已跳过更改的书源":""));
+            UI.Report($"已删除 {removed} 个书源"+(count>removed?"，已跳过更改的书源":""));
         },true);
     }
 
@@ -252,24 +260,26 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(index<0 || index>=items.Count) return;
         var current=items[index];
         var freshSource=Db.Sources().FirstOrDefault(s=>s.Url==current.Source.Url) ?? current.Source;
-        activeCheck?.Cancel();
+        StopCheck();
         using var request=new CancellationTokenSource(TimeSpan.FromSeconds(15));
         activeCheck=request;
         var ct=request.Token;
-        NavigationItem.Prompt=$"正在检查 {freshSource.Name}";
-        UI.Say($"正在检查 {freshSource.Name}");
+        using var notice=new BusyNotice(this,$"正在检查 {freshSource.Name}");
         try {
             var updated=await Web.CheckOne(freshSource,ct);
-            if(ct.IsCancellationRequested) return;
+            if(activeCheck!=request) return;
             int idx=items.FindIndex(x=>x.Source.Url==freshSource.Url);
             if(idx>=0) items[idx]=updated;
             ReloadAll();
             UI.SuccessHaptic();
-            UI.Say($"{freshSource.Name}，{StatusLabel(updated.Status)}，{updated.Reason}");
-        } catch(OperationCanceledException) {}
+            UI.Report($"{freshSource.Name}，{StatusLabel(updated.Status)}，{updated.Reason}");
+        } catch(OperationCanceledException) {
+            // A newer check or leaving the page also cancels. Only the time limit needs an answer.
+            if(activeCheck==request && View?.Window!=null) UI.Report("检查超时，请重试");
+        }
         catch(Exception ex) { this.Notice("检查失败",ex.Message); }
         finally {
-            if(activeCheck==request) { activeCheck=null; NavigationItem.Prompt=null; }
+            if(activeCheck==request) activeCheck=null;
         }
     }
 
@@ -278,7 +288,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(index<0 || index>=items.Count) return;
         var current=items[index];
         var fresh=Db.Sources().FirstOrDefault(s=>s.Url==current.Source.Url) ?? current.Source;
-        activeCheck?.Cancel();
+        StopCheck();
         var toggled=fresh.Toggle();
         Db.SaveSources([toggled]);
         items[index]=toggled.Enabled
@@ -287,7 +297,7 @@ sealed class SourceCheckDetailPage : UITableViewController
         onMutated();
         ReloadAll();
         UI.Haptic();
-        UI.Say(toggled.Enabled?$"已启用{toggled.Name}":$"已停用{toggled.Name}");
+        UI.Report(toggled.Enabled?$"已启用{toggled.Name}":$"已停用{toggled.Name}");
     }
 
     void DeleteSingle(int index)
@@ -295,14 +305,14 @@ sealed class SourceCheckDetailPage : UITableViewController
         if(index<0 || index>=items.Count) return;
         var src=items[index].Source;
         this.Ask($"删除书源「{src.Name}」？","尚未缓存的章节将无法加载。","删除",()=>{
-            activeCheck?.Cancel();
+            StopCheck();
             Db.RemoveSource(src.Url);
             selectedUrls.Remove(src.Url);
             items.RemoveAll(x=>x.Source.Url==src.Url);
             onMutated();
             ReloadAll();
             UI.SuccessHaptic();
-            UI.Say($"已删除{src.Name}");
+            UI.Report($"已删除{src.Name}");
         },true);
     }
 
@@ -324,65 +334,47 @@ sealed class SourceCheckDetailPage : UITableViewController
 
     public override UITableViewCell GetCell(UITableView table,NSIndexPath path)
     {
-        var cell=table.DequeueReusableCell("checkrow") ?? new UITableViewCell(UITableViewCellStyle.Default,"checkrow");
-        if(groups.Count==0) {
-            cell.ContentConfiguration=UI.Text("没有书源检查记录");
-            cell.Accessory=UITableViewCellAccessory.None;
-            cell.SelectionStyle=UITableViewCellSelectionStyle.None;
-            cell.IsAccessibilityElement=true;
-            cell.AccessibilityLabel="没有书源检查记录";
-            cell.AccessibilityValue=null;
-            cell.AccessibilityTraits=UIAccessibilityTrait.StaticText;
-            cell.AccessibilityCustomActions=null;
-            return cell;
-        }
-        int idx=IndexAt(path);
-        var item=items[idx];
-        bool isSelected=selectedUrls.Contains(item.Source.Url);
-        string detail=$"{StatusLabel(item.Status)} · {item.Reason}";
-        cell.ContentConfiguration=UI.Text(item.Source.Name,detail);
-        cell.Accessory=isSelected?UITableViewCellAccessory.Checkmark:UITableViewCellAccessory.None;
-        cell.SelectionStyle=UITableViewCellSelectionStyle.Default;
-        cell.IsAccessibilityElement=true;
-        cell.AccessibilityLabel=item.Source.Name;
-        cell.AccessibilityValue=detail;
-        cell.AccessibilityHint="轻点选中或取消选中，上下轻扫选择单独操作";
-        cell.AccessibilityTraits=isSelected
-            ? UIAccessibilityTrait.Button|UIAccessibilityTrait.Selected
-            : UIAccessibilityTrait.Button;
-        cell.AccessibilityCustomActions=[
-            new UIAccessibilityCustomAction("检查可用性",(UIAccessibilityCustomActionHandler)(_=>{RecheckSingle(idx);return true;})),
-            new UIAccessibilityCustomAction(item.Source.Enabled?"停用":"启用",(UIAccessibilityCustomActionHandler)(_=>{ToggleDisableSingle(idx);return true;})),
-            new UIAccessibilityCustomAction("删除",(UIAccessibilityCustomActionHandler)(_=>{DeleteSingle(idx);return true;}))
-        ];
+        var cell=ListCell.For(table);
+        cell.Show(RowFor(path),table,null,Run);
         return cell;
     }
-
-    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)
+    void Run(Page.Option option)=>option.Run();
+    ListRow RowFor(NSIndexPath path)
     {
-        if(groups.Count==0 || path.Section>=groups.Count || path.Row>=groups[path.Section].Indices.Count) return null;
+        if(groups.Count==0 || path.Section>=groups.Count || path.Row>=groups[path.Section].Indices.Count) return new("没有书源检查记录");
         int idx=IndexAt(path);
-        var src=items[idx].Source;
-        var del=UIAction.Create("删除",UIImage.GetSystemImage("trash"),null,_=>BeginInvokeOnMainThread(()=>DeleteSingle(idx)));
-        del.Attributes=UIMenuElementAttributes.Destructive;
-        return UIContextMenuConfiguration.Create(null,null,_=>UIMenu.Create([
-            UIAction.Create("检查可用性",UIImage.GetSystemImage("checkmark.shield"),null,_=>BeginInvokeOnMainThread(()=>RecheckSingle(idx))),
-            UIAction.Create(src.Enabled?"停用":"启用",UIImage.GetSystemImage(src.Enabled?"pause.circle":"play.circle"),null,_=>BeginInvokeOnMainThread(()=>ToggleDisableSingle(idx))),
-            del
-        ]));
+        var item=items[idx];
+        // Tapping the row selects it, so it needs no disclosure arrow. The menu holds the commands for one source.
+        bool selected=selectedUrls.Contains(item.Source.Url);
+        return new(item.Source.Name,$"{StatusLabel(item.Status)} · {item.Reason}",()=>Toggle(path)) {
+            Selected=selected,Symbol=selected?"checkmark.circle.fill":"circle",QuietSymbol=!selected,KeepSymbol=true,
+            Disclosure=false,Hint="选中后可批量删除",
+            Options=[
+                new("检查可用性",()=>RecheckSingle(idx),Symbol:"checkmark.shield"),
+                new(item.Source.Enabled?"停用":"启用",()=>ToggleDisableSingle(idx),Symbol:item.Source.Enabled?"pause.circle":"play.circle"),
+                new("删除",()=>DeleteSingle(idx),true,"trash")
+            ]
+        };
     }
+    public override UIContextMenuConfiguration? GetContextMenuConfiguration(UITableView table,NSIndexPath path,CGPoint point)=>
+        Rows.ContextMenu(RowFor(path),Run);
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(UITableView table,NSIndexPath path)=>
+        Rows.Swipe(RowFor(path),Run);
 
     public override void RowSelected(UITableView table,NSIndexPath path)
     {
         table.DeselectRow(path,true);
-        if(groups.Count==0 || path.Section>=groups.Count || path.Row>=groups[path.Section].Indices.Count) return;
+        RowFor(path).Run?.Invoke();
+    }
+    void Toggle(NSIndexPath path)
+    {
         var url=items[IndexAt(path)].Source.Url;
-        bool nowSelected;
-        if(!selectedUrls.Add(url)) { selectedUrls.Remove(url); nowSelected=false; }
-        else nowSelected=true;
+        bool selected=selectedUrls.Add(url);
+        if(!selected) selectedUrls.Remove(url);
         UI.Haptic();
         UpdateToolbar();
-        table.ReloadRows([path],UITableViewRowAnimation.None);
-        UI.Say(nowSelected?"已选中":"已取消选中");
+        // Update in place. Reloading the row would drop VoiceOver focus and read it all again.
+        if(TableView.CellAt(path) is ListCell cell) cell.Show(RowFor(path),TableView,null,Run);
+        UI.Say(selected?"已选中":"已取消选中");
     }
 }
