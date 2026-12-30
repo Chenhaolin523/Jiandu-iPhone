@@ -59,11 +59,28 @@ static class BookArt
         (UIColor.FromRGB(48,100,110),UIColor.FromRGB(32,70,78))   // Ocean teal
     ];
     static readonly Dictionary<string,UIImage> cache=[];
-    const int MaxCache=80;
+    const int MaxCache=60;
+    static readonly Dictionary<string,UIImage> tiles=[];
+
+    // White symbol on a coloured square, as in the system settings.
+    public static UIImage Tile(string symbol,UIColor colour)
+    {
+        if(tiles.TryGetValue(symbol,out var hit)) return hit;
+        using var renderer=new UIGraphicsImageRenderer(new CGSize(30,30));
+        var image=renderer.CreateImage(_=>{
+            using var shape=UIBezierPath.FromRoundedRect(new CGRect(0,0,30,30),7f);
+            colour.SetFill();
+            shape.Fill();
+            var glyph=UIImage.GetSystemImage(symbol,UIImageSymbolConfiguration.Create(16,UIImageSymbolWeight.Medium))
+                ?.ApplyTintColor(UIColor.White,UIImageRenderingMode.AlwaysOriginal);
+            glyph?.Draw(new CGRect((30-glyph.Size.Width)/2,(30-glyph.Size.Height)/2,glyph.Size.Width,glyph.Size.Height));
+        });
+        return tiles[symbol]=image;
+    }
 
     // Render an Apple Books-style rounded miniature book cover (real cover or tasteful cloth-bound placeholder).
     // The picture data is requested only when the finished cover is not cached yet.
-    public static UIImage Cover(string key,string title,Func<byte[]?>? load,float width=44f,float height=60f)
+    public static UIImage Cover(string key,string title,Func<byte[]?>? load,float width=44f,float height=60f,string author="")
     {
         string cacheKey=$"{key}\n{title}:{width}x{height}";
         if(cache.TryGetValue(cacheKey,out var hit)) return hit;
@@ -74,7 +91,7 @@ static class BookArt
         using var renderer=new UIGraphicsImageRenderer(size);
         var image=renderer.CreateImage(ctx=>{
             var bounds=new CGRect(0,0,width,height);
-            using var clip=UIBezierPath.FromRoundedRect(bounds,6f);
+            using var clip=UIBezierPath.FromRoundedRect(bounds,Math.Clamp(width*.07f,4f,8f));
             clip.AddClip();
 
             UIImage? photo=null;
@@ -113,9 +130,10 @@ static class BookArt
                 UIColor.FromRGBA(0,0,0,40).SetFill();
                 ctx.FillRect(new CGRect(4.5f,0,0.75f,height));
 
-                // Clean centered first character or subtle emblem
+                // Large covers carry the title itself, small ones only its first character.
                 string glyph=FirstGlyph(title);
-                if(glyph.Length>0) {
+                if(width>=76) Print(title,author,width,height);
+                else if(glyph.Length>0) {
                     var font=UIFont.SystemFontOfSize(Math.Max(14f,width*0.42f),UIFontWeight.Semibold);
                     using var text=new NSString(glyph);
                     var attrs=new UIStringAttributes {
@@ -134,6 +152,26 @@ static class BookArt
         });
         cache[cacheKey]=image;
         return image;
+    }
+
+    static void Print(string title,string author,float width,float height)
+    {
+        float size=Math.Clamp(width*.145f,12f,21f),left=width*.12f+4,room=width-left-width*.1f;
+        using var middle=new NSMutableParagraphStyle {Alignment=UITextAlignment.Center,LineBreakMode=UILineBreakMode.WordWrap};
+        void Write(string text,float points,UIFontWeight weight,float top,float tall,int alpha) {
+            int most=Math.Max(2,(int)(room/points))*Math.Max(1,(int)(tall/(points*1.25f)));
+            text=text.Trim();
+            // Latin letters are about half as wide as the characters this estimate counts.
+            if(text.Any(c=>c>0x2E80)) { if(text.Length>most) text=text[..(char.IsLowSurrogate(text[most-1])?most-2:most-1)]+"…"; }
+            using var words=new NSString(text);
+            words.DrawString(new CGRect(left,top,room,tall),new UIStringAttributes {
+                Font=UIFont.SystemFontOfSize(points,weight),ForegroundColor=UIColor.FromRGBA(255,255,255,alpha),ParagraphStyle=middle
+            });
+        }
+        Write(title,size,UIFontWeight.Bold,height*.17f,height*.5f,250);
+        UIColor.FromRGBA(255,255,255,120).SetFill();
+        UIGraphics.RectFill(new CGRect(left+room*.35f,height*.73f,room*.3f,1));
+        if(!string.IsNullOrWhiteSpace(author)) Write(author,Math.Max(9f,size*.62f),UIFontWeight.Regular,height*.78f,height*.14f,225);
     }
 
     // Call after a book is imported again or removed, since its cover may have changed.

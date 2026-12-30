@@ -99,7 +99,9 @@ static class Preview
                 var visible=table.VisibleCells;
                 if(visible.Length==0) throw new Exception(page+" empty");
                 foreach(var cell in visible) {
-                    bool ok=cell is MenuCell
+                    bool ok=cell is CoverGridCell grid
+                        ? grid.Tiles is {Length:>0} tiles && tiles.All(t=>!string.IsNullOrWhiteSpace(t.AccessibilityLabel) && t.Bounds.Width>=44)
+                        : cell is BookTopCell || cell is MenuCell
                         ? cell.ContentView.Subviews.OfType<UIButton>().Any(b=>b.IsAccessibilityElement && !string.IsNullOrWhiteSpace(b.AccessibilityLabel))
                         : cell.IsAccessibilityElement && !string.IsNullOrWhiteSpace(cell.AccessibilityLabel);
                     if(!ok)
@@ -115,6 +117,9 @@ static class Preview
                 Report(page,string.Join("\n",report));
                 await Task.Delay(350);
             }
+            // The list is checked first, because large text always uses it.
+            State.Prefs.SetInt(1,"shelfView");
+            ((Page)nav.TopViewController!).Refresh();
             await Verify("shelf");
             var sample=State.Db.Open(Book.Sample.Id,false);
             await Screens.EnsureChapter(sample,0,default);
@@ -127,6 +132,19 @@ static class Preview
             if(entry.AccessibilityCustomActions?.Any(a=>a.Name=="从书架移除")!=true ||
                 rootPage.GetContextMenuConfiguration(list,bookPath,CoreGraphics.CGPoint.Empty)==null)
                 throw new Exception("Missing shelf actions");
+            if(!UI.Large) {
+                State.Prefs.SetInt(0,"shelfView");
+                rootPage.Refresh();
+                await Verify("shelf-covers");
+                if(list.VisibleCells.OfType<CoverGridCell>().SelectMany(x=>x.Tiles).FirstOrDefault() is not {} tile ||
+                   tile.AccessibilityCustomActions?.Any(a=>a.Name=="从书架移除")!=true) throw new Exception("Missing cover actions");
+                nav.PushViewController(Screens.Detail(sample),false);
+                await Verify("detail");
+                nav.PopToRootViewController(false);
+                State.Prefs.SetInt(1,"shelfView");
+                rootPage.Refresh();
+                await Task.Delay(300);
+            }
             rootPage.RowSelected(list,bookPath);
             for(int i=0;i<60 && nav.TopViewController is not Reader;i++) await Task.Delay(100);
             if(nav.TopViewController is not Reader reader) throw new Exception("Shelf did not open reader");
@@ -317,6 +335,14 @@ partial class Reader
         if(!player.SleepLabel.StartsWith("还剩")) throw new Exception("Pending timer did not start on resume");
         Stop();
         if(player.SleepMinutes!=0) throw new Exception("Countdown survived the end of the session");
+        State.Db.ClearJumps(book.Id);
+        JumpTo(new(1,1),JumpKind.Search);
+        await Task.Delay(200);
+        if(chapter!=1 || row!=1 || State.Db.Jumps(book.Id) is not [{Kind:JumpKind.Search,Chapter:1,Row:1},{Kind:JumpKind.Read,Chapter:0}])
+            throw new Exception("Jump history does not hold both ends of a jump");
+        player.SetSleep(AudioPlayer.ChapterEnd);
+        if(player.SleepLabel!="读完本章") throw new Exception("Missing end-of-chapter timer");
+        player.SetSleep(0);
         if(spoken!=null) UpdateSpoken();
         if(spoken!=null) throw new Exception("Highlight remained after stopping");
         Change(0,0);

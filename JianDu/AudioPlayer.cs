@@ -32,6 +32,7 @@ sealed class AudioPlayer
     CancellationTokenSource? loading;
     NSTimer? sleep,idleRelease,settingsChange;
     int sleepMinutes;
+    (string Id,Cursor At)? sleepOrigin;
     (int Chapter,int Row,int Start,int End)? sentence;
     long speechSession,deadline,pausedAtMs,lastAutoResume,sampleTime,listenStarted;
     int queuedChapter,queuedNextRow,retryCount,rapidAutoResumes,sampleOffset,utteranceOrigin;
@@ -69,8 +70,10 @@ sealed class AudioPlayer
     // Raised once per sentence, not once per word.
     public event Action? SentenceChanged;
 
+    // A SetSleep value: stop when the current chapter has been read to its end.
+    public const int ChapterEnd=-1;
     public int SleepMinutes => sleepMinutes;
-    public string SleepLabel => sleepMinutes==0 ? "关闭" : deadline==0 ? $"{sleepMinutes} 分钟，开始朗读后计时"
+    public string SleepLabel => sleepMinutes==0 ? "关闭" : sleepMinutes==ChapterEnd ? "读完本章" : deadline==0 ? $"{sleepMinutes} 分钟，开始朗读后计时"
         : $"还剩约 {Math.Max(1,(deadline-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+59_999)/60_000)} 分钟";
     // One countdown for this listening session. It is not a standing preference.
     public void SetSleep(int minutes)
@@ -81,7 +84,10 @@ sealed class AudioPlayer
     }
     void StartSleep()
     {
-        if(sleepMinutes==0 || deadline!=0) return;
+        if(sleepMinutes==0 || CurrentBook==null) return;
+        // The place to come back to belongs to the book that is playing when the timer ends.
+        if(sleepOrigin?.Id!=CurrentBook.Id) { sleepOrigin=(CurrentBook.Id,new(Chapter,Row,Offset));SleepReturn.Clear(); }
+        if(sleepMinutes==ChapterEnd || deadline!=0) return;
         deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+sleepMinutes*60_000L;
         sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(sleepMinutes),_=>{
             // Nothing to stop while paused. The next tap on Play should simply play.
@@ -96,6 +102,7 @@ sealed class AudioPlayer
         sleep?.Invalidate();sleep?.Dispose();sleep=null;
         deadline=0;
         sleepMinutes=0;
+        sleepOrigin=null;
     }
     // Queued utterances keep the rate and voice they were created with, so rebuild the queue at the current word.
     // Several quick adjustments cause one restart.
@@ -373,8 +380,30 @@ sealed class AudioPlayer
     bool SleepElapsed=>deadline!=0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline;
     void EndSleep()
     {
+        var began=sleepOrigin;
+        var ended=new Cursor(Chapter,Row,Offset);
         Stop();
-        UI.Report("定时已结束");
+        if(CurrentBook is {} book && began is {} start && start.Id==book.Id && (start.At.Chapter,start.At.Row)!=(ended.Chapter,ended.Row))
+            SleepReturn.Offer(book,start.At,ended);
+        else UI.Report("定时已结束");
+    }
+    void FinishChapter()
+    {
+        if(sleepMinutes==ChapterEnd) EndSleep();
+        else if(Chapter+1<CurrentBook!.Chapters.Length) JumpChapter(Chapter+1,listening:true);
+        else { Stop(); UI.Report("已读完全书"); }
+    }
+    // An update check found more chapters. Listening can then go on past the old end.
+    public void Extend(Book longer)
+    {
+        if(CurrentBook is not {} book || book.Id!=longer.Id || loading!=null || longer.Chapters.Length<=book.Chapters.Length) return;
+        var chapters=longer.Chapters.ToArray();
+        for(int i=0;i<book.Chapters.Length;i++) {
+            if(chapters[i].Url!=book.Chapters[i].Url) return;
+            chapters[i]=book.Chapters[i];
+        }
+        CurrentBook=book with {Chapters=chapters};
+        NotifyState();
     }
     bool Expired()
     {
@@ -459,8 +488,7 @@ sealed class AudioPlayer
         needsRestart=false;
         EnqueueMore(s,first,announceChapter,Offset);
         if(queue.Count==0) {
-            if(Chapter+1<CurrentBook.Chapters.Length) JumpChapter(Chapter+1,listening:true);
-            else { Stop(); UI.Report("已读完全书"); }
+            FinishChapter();
             return;
         }
         UpdateNowPlaying();
@@ -560,8 +588,7 @@ sealed class AudioPlayer
             EnqueueMore(synth,false,false,0);
             if(queue.Count>0) return;
         }
-        if(Chapter+1<CurrentBook.Chapters.Length) JumpChapter(Chapter+1,listening:true);
-        else { Stop(); UI.Report("已读完全书"); }
+        FinishChapter();
     }
     internal void OnSpeechCancelled(long sid,AVSpeechUtterance u)
     {

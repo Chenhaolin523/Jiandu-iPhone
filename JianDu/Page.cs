@@ -13,6 +13,55 @@ static class UI
         item.TitleView=bar;
         item.RightBarButtonItem=new UIBarButtonItem(UIBarButtonSystemItem.Cancel,(_,_)=>cancel());
     }
+    // Black on white and white on black, like Apple Books. Covers bring the colour, and every control keeps full contrast.
+    public static readonly UIColor Accent=UIColor.Label;
+    // New chapters. At least 6:1 on every background they appear on.
+    public static readonly UIColor Fresh=UIColor.FromDynamicProvider(traits=>
+        traits.UserInterfaceStyle==UIUserInterfaceStyle.Dark ? UIColor.FromRGB(255,159,92) : UIColor.FromRGB(168,66,0));
+    // Book pages sit on a plain background. Settings keep the grouped look of the system.
+    public static void MakePlain(UITableView table)
+    {
+        table.Tag=1;
+        table.BackgroundColor=UIColor.SystemBackground;
+    }
+    public static bool IsPlain(UITableView table)=>table.Tag==1;
+    public static UIFont Bold(UIFont? font)
+    {
+        font??=BodyFont;
+        return font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold
+            ? UIFont.FromDescriptor(bold,0) ?? font : font;
+    }
+    public static UILabel Label(UIFont? font,UIColor? color=null,int lines=0,UITextAlignment align=UITextAlignment.Natural)=>new() {
+        Font=font??BodyFont,TextColor=color??UIColor.Label,Lines=lines,TextAlignment=align,
+        AdjustsFontForContentSizeCategory=true,IsAccessibilityElement=false,TranslatesAutoresizingMaskIntoConstraints=false
+    };
+    public static UIButton Pill(string title,string? symbol,bool primary,Action run)
+    {
+        var button=new UIButton(UIButtonType.System) {TranslatesAutoresizingMaskIntoConstraints=false};
+        SetPill(button,title,symbol,primary);
+        button.TouchUpInside+=(_,_)=>run();
+        button.HeightAnchor.ConstraintGreaterThanOrEqualTo(50).Active=true;
+        return button;
+    }
+    public static void SetPill(UIButton button,string title,string? symbol,bool primary)
+    {
+        var look=primary?UIButtonConfiguration.FilledButtonConfiguration:UIButtonConfiguration.GrayButtonConfiguration;
+        look.Title=title;
+        look.CornerStyle=UIButtonConfigurationCornerStyle.Capsule;
+        look.ContentInsets=new NSDirectionalEdgeInsets(12,20,12,20);
+        look.ImagePadding=8;
+        if(symbol!=null) look.Image=UIImage.GetSystemImage(symbol);
+        if(primary) look.BaseBackgroundColor=Accent;
+        look.BaseForegroundColor=primary?UIColor.SystemBackground:UIColor.Label;
+        button.Configuration=look;
+    }
+    // The controller that can present something right now.
+    public static UIViewController? Top()
+    {
+        var top=Window?.RootViewController;
+        while(top?.PresentedViewController is {IsBeingDismissed:false} next) top=next;
+        return top;
+    }
     public static UIFont BodyFont => UIFont.PreferredBody ?? UIFont.SystemFontOfSize(17)!;
     public static bool Large => BodyFont.PointSize >= 26;
     public static void Layout(UITableView table)
@@ -180,11 +229,7 @@ sealed class SectionHeaderView : UITableViewHeaderFooterView
     {
         SectionIndex=section;
         Tag=section;
-        var font=UIFont.PreferredTitle3 ?? UI.BodyFont;
-        if(font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-            UIFont.FromDescriptor(bold,0) is {} weighted)
-            font=weighted;
-        label.Font=font;
+        label.Font=UI.Bold(UIFont.PreferredTitle3);
         label.Text=title;
         IsAccessibilityElement=true;
         AccessibilityTraits=UIAccessibilityTrait.Header;
@@ -230,11 +275,7 @@ sealed class SearchHistoryHeaderView : UITableViewHeaderFooterView
     {
         IsAccessibilityElement=false;
         ContentView.IsAccessibilityElement=false;
-        var font=UIFont.PreferredTitle3 ?? UI.BodyFont;
-        if(font.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-            UIFont.FromDescriptor(bold,0) is {} weighted)
-            font=weighted;
-        titleLabel.Font=font;
+        titleLabel.Font=UI.Bold(UIFont.PreferredTitle3);
 
         clearButton.SetTitle("清空",UIControlState.Normal);
         clearButton.TitleLabel!.Font=UIFont.PreferredSubheadline ?? UI.BodyFont;
@@ -363,14 +404,19 @@ class Page : UITableViewController
     CancellationTokenSource? busy;
     bool keepsRunning;
     NSObject? fontObserver,localeObserver,timeObserver,activeObserver;
-    readonly bool showsLocalTime;
+    readonly bool showsLocalTime,plain;
+    double builtWidth;
+    bool hasGrid;
+    // Rebuilt when a download ends, because the page shows how much of a book is saved.
+    public bool ShowsDownloads {get;init;}
     (string Name,string? Detail,int Section,int Row)? returnTarget;
     (int Section,int Row)? initialTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
     public bool HasRows => sections.Any(s=>s.Items.Count>0);
-    public Page(string title,Action<Page> contents,bool showsLocalTime=false) : base(UITableViewStyle.InsetGrouped)
+    public Page(string title,Action<Page> contents,bool showsLocalTime=false,bool plain=false) : base(UITableViewStyle.InsetGrouped)
     {
         this.showsLocalTime=showsLocalTime;
+        this.plain=plain;
         Title=title;
         build=contents;
         // Let UIKit use each screen's own Title for the child page's back button (e.g. "书架，返回按钮", "设置，返回按钮").
@@ -394,6 +440,25 @@ class Page : UITableViewController
     public void Menu(string name,string[] options,int selected,Action<int> choose)=>
         Add(new ListRow(name,options[Math.Clamp(selected,0,options.Length-1)]) {Menu=new(options,selected,choose)});
     public void Header(string name) => sections.Add(new Section(name));
+    public void Empty(string symbol,string title,string text)=>
+        Add(new ListRow(title,text) {Look=RowLook.Empty,Symbol=symbol});
+    // Covers side by side. Rotation and iPad widths change how many fit.
+    int Columns=>Math.Max(3,(int)(TableWidth/128));
+    double TableWidth=>TableView.Bounds.Width>0?TableView.Bounds.Width:390;
+    public void Grid(IEnumerable<ListRow> books)
+    {
+        hasGrid=true;
+        builtWidth=TableWidth;
+        foreach(var line in books.Chunk(Columns)) Add(new ListRow("") {Books=line});
+    }
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        double width=TableView.Bounds.Width;
+        if(!hasGrid || width<=0 || Math.Abs(width-builtWidth)<1) return;
+        builtWidth=width;
+        BeginInvokeOnMainThread(()=>{ if(IsViewLoaded && hasGrid) RefreshInPlace(); });
+    }
     public void FocusFirst()
     {
         for(int s=0;s<sections.Count;s++) {
@@ -404,12 +469,14 @@ class Page : UITableViewController
     {
         base.ViewWillAppear(animated);
         NavigationController?.SetToolbarHidden(true,false);
+        if(plain) UI.MakePlain(TableView);
         UI.Layout(TableView);
         fontObserver?.Dispose();
         fontObserver=UIApplication.Notifications.ObserveContentSizeCategoryChanged((_,_)=>{
             var first=TableView.IndexPathsForVisibleRows?.FirstOrDefault();
             UI.Layout(TableView);
-            TableView.ReloadData();
+            // Large text replaces the cover grid with a list, so the rows themselves change.
+            Refresh();
             if(first!=null && first.Section<sections.Count && first.Row<sections[first.Section].Items.Count)
                 TableView.ScrollToRow(first,UITableViewScrollPosition.Top,false);
         });
@@ -446,8 +513,8 @@ class Page : UITableViewController
                     if(sections[s].Items[r].Name==previous.Name && sections[s].Items[r].Detail==previous.Detail) { match=(s,r); break; }
             for(int s=0;s<sections.Count && match==null;s++)
                 for(int r=0;r<sections[s].Items.Count;r++)
-                    if(sections[s].Items[r].Name==previous.Name) { match=(s,r); break; }
-            if(match is {} found) UI.Focus(TableView,found.r,found.s);
+                    if(sections[s].Items[r].Holds(previous.Name)) { match=(s,r); break; }
+            if(match is {} found) FocusRow(found.r,found.s,previous.Name);
             else if(previous.Section<sections.Count && sections[previous.Section].Items.Count>0)
                 UI.Focus(TableView,Math.Min(previous.Row,sections[previous.Section].Items.Count-1),previous.Section);
             else FocusFirst();
@@ -465,9 +532,64 @@ class Page : UITableViewController
         if (keepsRunning) return;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
+    void FocusRow(int row,int section,string name)
+    {
+        if(sections[section].Items[row].Books==null) { UI.Focus(TableView,row,section); return; }
+        var path=NSIndexPath.FromRowSection(row,section);
+        TableView.ScrollToRow(path,UITableViewScrollPosition.Middle,false);
+        TableView.LayoutIfNeeded();
+        if(UIAccessibility.IsVoiceOverRunning && (TableView.CellAt(path) as CoverGridCell)?.Tile(name) is {} tile)
+            UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,tile);
+    }
+    // Rebuilds the rows after background work and leaves VoiceOver on the row it was reading.
+    public void RefreshInPlace()
+    {
+        if(!IsViewLoaded) return;
+        string? name=null;
+        if(UIAccessibility.IsVoiceOverRunning && ViewIfLoaded?.Window!=null) foreach(var cell in TableView.VisibleCells) {
+            if(cell is CoverGridCell grid) name??=grid.FocusedName;
+            else if(cell.AccessibilityElementIsFocused()) name??=(cell as ListCell)?.RowName??cell.AccessibilityLabel;
+        }
+        Refresh();
+        if(name==null) return;
+        TableView.LayoutIfNeeded();
+        for(int s=0;s<sections.Count;s++)
+            for(int r=0;r<sections[s].Items.Count;r++) {
+                if(!sections[s].Items[r].Holds(name)) continue;
+                var cell=TableView.CellAt(NSIndexPath.FromRowSection(r,s));
+                UIView? target=cell is CoverGridCell grid?grid.Tile(name):cell;
+                if(target!=null) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,target);
+                return;
+            }
+    }
+    // Shows a row with the same name anew and lets its height change, while every other row stays where it is.
+    public void Replace(ListRow row)
+    {
+        for(int s=0;s<sections.Count;s++) {
+            int r=sections[s].Items.FindIndex(x=>x.Name==row.Name);
+            if(r<0) continue;
+            sections[s].Items[r]=row;
+            if(!IsViewLoaded || TableView.CellAt(NSIndexPath.FromRowSection(r,s)) is not ListCell cell) return;
+            cell.Show(row,TableView,cell.AccessibilityIdentifier,Execute);
+            UIView.PerformWithoutAnimation(()=>{TableView.BeginUpdates();TableView.EndUpdates();});
+            return;
+        }
+    }
+    // Progress on one row, without disturbing anything around it.
+    public void UpdateDetail(string name,string detail)
+    {
+        for(int s=0;s<sections.Count;s++)
+            for(int r=0;r<sections[s].Items.Count;r++) {
+                if(sections[s].Items[r].Name!=name) continue;
+                sections[s].Items[r]=sections[s].Items[r] with {Detail=detail};
+                if(IsViewLoaded) (TableView.CellAt(NSIndexPath.FromRowSection(r,s)) as ListCell)?.SetDetail(detail);
+                return;
+            }
+    }
     public void Refresh()
     {
         sections.Clear();
+        hasGrid=false;
         try { build(this); } catch (Exception ex) { Add("无法载入",null,ex.Message); }
         if (sections.Count==0) Add("暂无内容");
         TableView.ReloadData();
@@ -489,6 +611,19 @@ class Page : UITableViewController
             }
             UI.Report($"已将《{title}》恢复到书架",queue:true);
         });
+    }
+    // Pulling the page down, or a three-finger swipe down at its top with VoiceOver.
+    public void OnPull(Action refresh)
+    {
+        var control=new UIRefreshControl();
+        control.ValueChanged+=async (_,_)=>{
+            // Rows must not change under a finger that is still pulling, nor while the page settles.
+            do await Task.Delay(350); while(TableView.Dragging);
+            control.EndRefreshing();
+            await Task.Delay(300);
+            refresh();
+        };
+        RefreshControl=control;
     }
     public void Back() => NavigationController?.PopViewController(UI.Animate);
     public override nint NumberOfSections(UITableView table) => sections.Count;
@@ -520,6 +655,30 @@ class Page : UITableViewController
                 Refresh();
             },identifier);
             return menuCell;
+        }
+        if(item.Books is {} books) {
+            string reuse="grid"+Columns;
+            var grid=table.DequeueReusableCell(reuse) as CoverGridCell ?? new CoverGridCell(Columns,reuse);
+            grid.Show(books,TableWidth,identifier,book=>{
+                returnTarget=(book.Name,book.Detail,path.Section,path.Row);
+                try { book.Run?.Invoke(); } catch(Exception ex) { this.Notice("操作未完成",ex.Message); }
+            },Execute);
+            return grid;
+        }
+        if(item.Top is {} top) {
+            var head=new BookTopCell("top");
+            head.Show(top,identifier);
+            return head;
+        }
+        if(item.Look==RowLook.Continue) {
+            var card=table.DequeueReusableCell("continue") as ContinueCell ?? new ContinueCell("continue");
+            card.Show(item,table,identifier);
+            return card;
+        }
+        if(item.Look==RowLook.Empty) {
+            var empty=table.DequeueReusableCell("empty") as EmptyCell ?? new EmptyCell("empty");
+            empty.Show(item,identifier);
+            return empty;
         }
         var cell=ListCell.For(table);
         cell.Show(item,table,identifier,Execute,updated=>{

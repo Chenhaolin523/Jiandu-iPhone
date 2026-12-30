@@ -87,6 +87,7 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
     {
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
+        UI.MakePlain(TableView);
         UI.Layout(TableView);
         Rebuild();
     }
@@ -206,6 +207,13 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         Rebuild();
         UI.ScrollToStart(TableView);
         UI.Say(string.IsNullOrEmpty(term)?"正在加载":$"正在搜索{term}");
+        // "12，共 100" while sources answer. Written as 12/100 it would be read as a fraction. Failed sources count as done,
+        // and the last one needs no count because the result follows.
+        using var voice=new SpokenProgress(()=>{
+            int count=Volatile.Read(ref finished);
+            return activeTask==task && searching && NavigationController?.TopViewController==this && count>0 && count<sources.Length
+                ? $"{count}，共 {sources.Length}" : null;
+        });
 
         try {
             var runnable=new List<Source>(sources.Length);
@@ -232,16 +240,18 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
                                 lock(syncLock) { if(!ct.IsCancellationRequested) liveBooks.AddRange(hits); }
                                 ScheduleRefresh(ct);
                             }
-                        } finally {
-                            gate.Release();
-                            int count;
-                            lock(syncLock) count=ct.IsCancellationRequested ? 0 : Interlocked.Increment(ref finished);
-                            if(!ct.IsCancellationRequested && (count==sources.Length || count%3==0))
-                                ScheduleRefresh(ct);
-                        }
+                        } finally { gate.Release(); }
                     } catch(Exception ex) when(!ct.IsCancellationRequested) {
                         lock(syncLock) if(!ct.IsCancellationRequested) liveErrors.Add(s.Name+"，"+(ex is OperationCanceledException?"搜索超时":ex.Message));
                         ScheduleRefresh(ct);
+                    } finally {
+                        // Also reached by a source that ran out of time before its turn.
+                        int count;
+                        lock(syncLock) count=ct.IsCancellationRequested ? 0 : Interlocked.Increment(ref finished);
+                        if(!ct.IsCancellationRequested) {
+                            if(count==sources.Length || count%3==0) ScheduleRefresh(ct);
+                            BeginInvokeOnMainThread(voice.Changed);
+                        }
                     }
                 }));
             }
@@ -399,8 +409,9 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         bool inShelf=shelfIds.Contains(bookId);
         string author=string.IsNullOrWhiteSpace(hit.Author)?"作者未知":hit.Author;
         string intro=string.IsNullOrWhiteSpace(hit.Intro)?"无":Screens.TrimIntro(hit.Intro);
-        return new(hit.Name,$"{(inShelf?"已在书架 · ":"")}{author} · {hit.Source.Name}\n简介：{intro}",()=>OpenOnlineDetail(hit)) {
-            CoverKey="online:"+hit.Name,
+        return new(hit.Name,$"{author} · {hit.Source.Name}\n简介：{intro}",()=>OpenOnlineDetail(hit)) {
+            CoverKey="online:"+hit.Name,Badge=inShelf?"已在书架":null,
+            Spoken=$"{(inShelf?"已在书架，":"")}{author}，{hit.Source.Name}，简介：{intro}",
             Options=[
                 new("查看详情",()=>OpenOnlineDetail(hit),Symbol:"info.circle"),
                 inShelf

@@ -26,8 +26,8 @@ sealed class AdjustableButton : UIButton
         cfg.ContentInsets=new NSDirectionalEdgeInsets(8,12,8,12);
         cfg.ImagePadding=5;
         if(primary) {
-            cfg.BaseBackgroundColor=UIColor.FromRGB(0,86,179);
-            cfg.BaseForegroundColor=UIColor.White;
+            cfg.BaseBackgroundColor=UI.Accent;
+            cfg.BaseForegroundColor=UIColor.SystemBackground;
         }
         Configuration=cfg;
         ShowsLargeContentViewer=true;
@@ -159,6 +159,20 @@ partial class Reader
             choice.State=(int)Unit==i?UIMenuElementState.On:UIMenuElementState.Off;
             return choice;
         }).ToArray());
+    UIMenu SleepMenu()
+    {
+        var player=AudioPlayer.Shared;
+        return UIMenu.Create(player.SleepMinutes==0?"定时停止":$"定时停止，{player.SleepLabel}",UIImage.GetSystemImage("moon"),UIMenuIdentifier.None,(UIMenuOptions)0,
+            Screens.Minutes.Select(minutes=>{
+                var choice=UIAction.Create(Screens.SleepName(minutes),null,null,_=>{
+                    player.SetSleep(minutes);
+                    Haptic();
+                    BeginInvokeOnMainThread(()=>UI.Report(minutes==0?"已关闭定时":player.SleepLabel.StartsWith('还')?$"{minutes} 分钟后停止":$"定时：{player.SleepLabel}"));
+                });
+                choice.State=player.SleepMinutes==minutes?UIMenuElementState.On:UIMenuElementState.Off;
+                return choice;
+            }).ToArray());
+    }
     async void Seek(bool forward)
     {
         if(!active || loading!=null) return;

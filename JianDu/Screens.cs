@@ -111,6 +111,7 @@ static class Screens
     internal static void RemoveBook(string id)
     {
         if(AudioPlayer.Shared.IsBook(id)) AudioPlayer.Shared.Stop(clearBook:true);
+        DownloadCenter.Shared.Forget(id);
         Db.Delete(id);
         BookArt.Forget(id);
         UI.SuccessHaptic();
@@ -127,19 +128,21 @@ static class Screens
     {
         if(e.At.Modified==0 && e.LastOpened==0) return $"未读{separator}共 {e.Count} 章";
         int chapter=Math.Min(e.Count,e.At.Chapter+1);
-        int percent=e.Count>0?Math.Clamp((int)Math.Round(chapter*100.0/e.Count),1,100):0;
-        return $"第 {chapter} 章，共 {e.Count} 章{separator}{percent}%";
+        return $"第 {chapter} 章，共 {e.Count} 章{separator}{Percent(e)}%";
     }
+    static int Percent(Entry e)=>e.Count>0?Math.Clamp((int)Math.Round(Math.Min(e.Count,e.At.Chapter+1)*100.0/e.Count),1,100):0;
     static string Joined(string separator,params string[] parts)=>string.Join(separator,parts.Where(x=>x!=""));
     // VoiceOver reads the title, author and progress. Group and reading time wait in the More Content rotor.
     internal static ListRow BookRow(Entry e,Action open,Page.Option[] options)
     {
         string time=e.Seconds<60?"":Duration(e.Seconds);
+        string news=e.Fresh>0?$"新增 {e.Fresh} 章":"";
+        bool unread=e.At.Modified==0 && e.LastOpened==0;
         var extra=new List<(string,string)>();
         if(e.Group!="") extra.Add(("分组",e.Group));
         if(time!="") extra.Add(("阅读时长",time));
         return new(e.Title,Joined(" · ",e.Author,Progress(e," · "),e.Group,time==""?"":"已读 "+time),open) {
-            Spoken=Joined("，",e.Author,Progress(e,"，")),
+            Spoken=Joined("，",news,e.Author,Progress(e,"，")),Badge=news,Author=e.Author,Short=unread?"未读":$"{Percent(e)}%",
             Extra=extra.ToArray(),Options=options,CoverKey=e.Id,CoverData=()=>Db.Cover(e.Id)
         };
     }
@@ -151,7 +154,11 @@ static class Screens
             new("书签",()=>open("书签"),Symbol:"bookmark"),
             new("更改分组",()=>owner.Input("分组名称","清空即可取消分组",e.Group,g=>{Db.Group(e.Id,g);refresh();}),Symbol:"folder")
         };
-        if(e.Source!="") options.Add(new("切换书源",()=>SearchBox(owner,e.Title,e),Symbol:"arrow.triangle.2.circlepath"));
+        if(e.Source!="") {
+            options.Add(new("下载全书",()=>DownloadCenter.Shared.Start(e.Id),Symbol:"arrow.down.circle"));
+            options.Add(new($"下载后面 {Offline.Ahead} 章",()=>DownloadCenter.Shared.Start(e.Id,e.At.Chapter),Symbol:"arrow.down.to.line"));
+            options.Add(new("切换书源",()=>SearchBox(owner,e.Title,e),Symbol:"arrow.triangle.2.circlepath"));
+        }
         options.Add(new("从书架移除",()=>ConfirmRemoveBook(owner,e.Id,e.Title,refresh),true,"trash"));
         return options.ToArray();
     }
@@ -162,9 +169,9 @@ static class Screens
         int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
         if(target=="阅读") await EnsureChapter(b,c,ct);
         ct.ThrowIfCancellationRequested();
-        void Choose(Page q,int section,int r)=>Read(q,b,section,r);
         return target switch {
-            "目录"=>Contents(b,Choose,c),"书签"=>Marks(b,Choose),
+            "目录"=>Contents(b,(q,section,r)=>Read(q,b,section,r,JumpKind.Contents),c),
+            "书签"=>Marks(b,(q,section,r)=>Read(q,b,section,r,JumpKind.Bookmark)),
             "详情"=>Detail(b),_=>new Reader(b,c,latest.Row)
         };
     }
@@ -184,19 +191,20 @@ static class Screens
             if(p.ImportResult is {} last) p.Add("外部导入结果",()=>p.Ask(last.Summary,last.Detail,"知道了",()=>{
                 p.ImportResult=null;p.Refresh();
             }),last.Summary,symbol:"tray.and.arrow.down");
+            if(UpdateCheck.Running) p.Add(new ListRow(UpdateCheck.RowName,UpdateCheck.Status) {
+                Loading=true,Options=[new("停止检查",UpdateCheck.Cancel,Symbol:"xmark")]
+            });
             var all=Db.Shelf();
             if(all.Count==0) {
                 p.Header("我的书籍");
-                p.Add("书架还是空的",null,"可以导入本地书籍，也可以在「发现」中搜索并加入。",symbol:"books.vertical");
+                p.Empty("books.vertical","书架还是空的","可以导入本地书籍，也可以在「发现」中搜索并加入。");
                 p.Add("导入本地书籍",AddBooks,"TXT、EPUB、MOBI、AZW3、PDF、DOCX 等，可一次选择多本",symbol:"square.and.arrow.down");
                 return;
             }
             // The shelf is sorted by recency, so the first opened book is the one to continue.
             if(group=="" && all.Count>1 && all.Find(x=>x.LastOpened>0 || x.At.Modified>0) is {} recent) {
                 p.Header("继续阅读");
-                p.Add(new ListRow(recent.Title,Progress(recent," · "),()=>Open(recent,"阅读")) {
-                    Spoken=Progress(recent,"，"),CoverKey=recent.Id,CoverData=()=>Db.Cover(recent.Id)
-                });
+                p.Add(BookRow(recent,()=>Open(recent,"阅读"),[]) with {Look=RowLook.Continue,Detail=Progress(recent," · "),Share=Percent(recent)/100f});
             }
             var groups=all.Select(x=>x.Group).Where(x=>x!="").Distinct().ToList();
             var entries=all.Where(x=>group==""||x.Group==group).ToArray();
@@ -204,13 +212,22 @@ static class Screens
             if (groups.Count>0 || group!="") p.Add("选择分组",()=>p.Push(new Page("分组",q=> {
                 foreach(var g in groups.Prepend("")) q.Add(g==""?"所有分组":g,()=>{group=g;q.Back();},selected:g==group);
             })),group==""?"所有分组":group,symbol:"folder");
-            foreach (var e in entries)
-                p.Add(BookRow(e,()=>Open(e,"阅读"),BookOptions(p,e,target=>Open(e,target),p.Refresh)));
-        });
-        // Books come first. The two shelf-wide commands sit in the navigation bar.
+            var rows=entries.Select(e=>BookRow(e,()=>Open(e,"阅读"),BookOptions(p,e,target=>Open(e,target),p.Refresh)));
+            if(ShowsCovers) p.Grid(rows);
+            else foreach(var row in rows) p.Add(row);
+        },plain:true);
+        shelf.OnPull(()=>UpdateCheck.Run(shelf,pulled:true));
+        UIAction Command(string title,string symbol,Action run)=>UIAction.Create(title,UIImage.GetSystemImage(symbol),null,
+            _=>shelf.BeginInvokeOnMainThread(run));
+        // Books come first. The shelf-wide commands sit in the navigation bar.
         shelf.NavigationItem.RightBarButtonItems=[
-            new UIBarButtonItem(UIBarButtonSystemItem.Add,(_,_)=>AddBooks()) {
-                AccessibilityLabel="导入本地书籍",AccessibilityIdentifier="shelf.import"
+            new UIBarButtonItem(UIImage.GetSystemImage("plus")!,UIMenu.Create("",[UIDeferredMenuElement.CreateUncached(done=>done([
+                Command("导入本地书籍","square.and.arrow.down",AddBooks),
+                UpdateCheck.Running
+                    ? Command("停止检查更新","xmark.circle",UpdateCheck.Cancel)
+                    : Command("检查全部更新","arrow.clockwise",()=>UpdateCheck.Run(shelf))
+            ]))])) {
+                AccessibilityLabel="添加和更新",AccessibilityHint="可导入本地书籍或检查全部更新",AccessibilityIdentifier="shelf.add"
             },
             new UIBarButtonItem(UIBarButtonSystemItem.Search,(_,_)=>shelf.Push(new ShelfSearchPage(shelf.Refresh))) {
                 AccessibilityLabel="搜索书架",AccessibilityIdentifier="shelf.search"
@@ -219,50 +236,128 @@ static class Screens
         return shelf;
     }
 
+    // Covers for browsing, a list for large text or when the reader prefers it.
+    static bool ShowsCovers=>Option("shelfView",2)==0 && !UI.Large;
+
     internal static Page Detail(Book b) => new("图书详情",p=> {
         string id=b.Id;
         var e=Db.FindEntry(id) ?? throw new InvalidDataException("此书已从书架移除。");
+        // An update check may have found chapters while this page was open.
+        if(e.Count>b.Chapters.Length) b=Db.Open(id,false);
         int chapter=Math.Clamp(e.At.Chapter,0,b.Chapters.Length-1);
         bool unread=e.At.Modified==0 && e.LastOpened==0;
-        p.Header(b.Title);
-        if(!string.IsNullOrWhiteSpace(b.Author)) p.Add("作者",null,b.Author,symbol:"person");
-        p.Add("简介",null,string.IsNullOrWhiteSpace(b.Intro)?"无":b.Intro,symbol:"text.alignleft");
-        p.Add(unread?"开始阅读":"继续阅读",()=>{
-            var latest=Db.ShelfPosition(id) ?? e.At;
-            int c=Math.Clamp(latest.Chapter,0,b.Chapters.Length-1);
-            Read(p,b,c,latest.Row,explicitLocation:false);
-        },b.Chapters[chapter].Title,symbol:"book.fill");
-        p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r),chapter)),$"共 {e.Count} 章",symbol:"list.bullet");
-        p.Add("书签",()=>p.Push(Marks(b,(q,c,r)=>Read(q,b,c,r))),$"{Db.Marks(id).Count} 个",symbol:"bookmark");
+        p.Add(new ListRow(b.Title) {Top=new(b.Title,b.Author,(e.Fresh>0?$"新增 {e.Fresh} 章，":"")+(unread?$"共 {e.Count} 章":b.Chapters[chapter].Title),id,()=>Db.Cover(id)) {
+            Share=unread?null:Percent(e)/100f,
+            Buttons=[(unread?"开始阅读":"继续阅读","book.fill",true,()=>{
+                var latest=Db.ShelfPosition(id) ?? e.At;
+                Read(p,b,Math.Clamp(latest.Chapter,0,b.Chapters.Length-1),latest.Row);
+            })]
+        }});
+        if(!string.IsNullOrWhiteSpace(b.Intro)) {
+            p.Header("简介");
+            p.Add(b.Intro.Trim());
+        }
+        p.Header("内容");
+        p.Add("目录",()=>p.Push(Contents(b,(q,c,r)=>Read(q,b,c,r,JumpKind.Contents),chapter)),$"共 {e.Count} 章",symbol:"list.bullet");
+        p.Add("书签",()=>p.Push(Marks(b,(q,c,r)=>Read(q,b,c,r,JumpKind.Bookmark))),$"{Db.Marks(id).Count} 个",symbol:"bookmark");
+        if(b.Source!="") {
+            p.Header("离线阅读");
+            int saved=Db.Downloaded(b).Count;
+            if(DownloadCenter.Shared.For(id) is {} job)
+                p.Add(job.Problem==null?"正在下载":"下载已停止",DownloadSheet.Show,job.Problem??job.Count,symbol:"arrow.down.circle");
+            if(saved<b.Chapters.Length) {
+                p.Add("下载全书",()=>DownloadCenter.Shared.Start(id),$"已下载 {saved} 章，共 {b.Chapters.Length} 章",symbol:"arrow.down.circle");
+                p.Add($"下载后面 {Offline.Ahead} 章",()=>DownloadCenter.Shared.Start(id,(Db.ShelfPosition(id)??e.At).Chapter),"从正在读的章节开始",symbol:"arrow.down.to.line");
+            } else p.Add("全书已下载",null,$"共 {b.Chapters.Length} 章，断网也能阅读和听书",symbol:"checkmark.circle");
+        }
+        p.Header("管理");
         p.Add("更改分组",()=>p.Input("分组名称","清空即可取消分组",e.Group,g=>{ Db.Group(id,g);p.Refresh(); }),e.Group==""?"未分组":e.Group,symbol:"folder");
         if (b.Source!="") {
             p.Add("检查目录更新",()=>p.Work("正在更新目录",async ct=>{
                 var src=Db.FindSource(b.Source) ?? throw new InvalidDataException("请重新导入对应书源。");
-                var fresh=await Web.Details(new Result(src,b.Title,b.Author,b.Url,b.Intro),ct);
-                if (fresh.Chapters.Length < b.Chapters.Length || b.Chapters.Where((c,i)=>fresh.Chapters[i].Url!=c.Url).Any())
-                    throw new InvalidDataException("目录发生重排，已保留本地版本，避免进度错位。");
-                b.Chapters.CopyTo(fresh.Chapters,0);
+                var fresh=Offline.Merge(b,await Web.Details(new Result(src,b.Title,b.Author,b.Url,b.Intro),ct));
                 int added=fresh.Chapters.Length-b.Chapters.Length;
-                await Storage(db=>{db.Save(fresh);return true;},ct);
+                // The result is on screen right away, so the shelf needs no mark for it.
+                if(!await Storage(db=>db.SaveUpdate(fresh,0),ct)) throw new InvalidDataException("此书已从书架移除。");
+                AudioPlayer.Shared.Extend(fresh);
                 b=fresh;p.Refresh();UI.Report(added==0?"目录已是最新":$"新增 {added} 章");
             }),symbol:"arrow.clockwise");
             p.Add("切换书源",()=>SearchBox(p,b.Title,e,excludeSourceUrl:b.Source),"查找其他版本，原书仍会保留",symbol:"arrow.triangle.2.circlepath");
         }
         p.Add("阅读时长",null,Duration(e.Seconds),symbol:"clock");
         p.Add("从书架移除",()=>ConfirmRemoveBook(p,id,b.Title,p.Back),destructive:true);
-    });
+    }) {ShowsDownloads=true};
     internal static string Duration(long seconds) => seconds switch {
         <60=>"不到 1 分钟",
         <3600=>$"{seconds/60} 分钟",
         _=>$"{seconds/3600} 小时"+(seconds%3600>=60?$" {seconds%3600/60} 分钟":"")
     };
-    internal static void Read(Page p,Book book,int c,int r,bool explicitLocation=true) => p.Work("正在打开章节",async ct=> {
+    // With a kind this is a jump: it moves the listening position too and is kept in the jump history.
+    internal static void Read(Page p,Book book,int c,int r,JumpKind? kind=null) => p.Work("正在打开章节",async ct=> {
         await EnsureChapter(book,c,ct);
         ct.ThrowIfCancellationRequested();
         if(p.NavigationController?.TopViewController!=p) return;
-        if(explicitLocation) AudioPlayer.Shared.SelectLocation(book,c,r);
+        if(kind!=null) {
+            if(Db.ShelfPosition(book.Id) is {} at)
+                RecordJump(book,at.Modified>0?new Cursor(at.Chapter,at.Row):null,new(c,r),kind);
+            AudioPlayer.Shared.SelectLocation(book,c,r);
+        }
         p.Push(new Reader(book,c,r));
     });
+    // Both ends of a jump are kept, so that the reader can also go back to where it started.
+    internal static void RecordJump(Book b,Cursor? from,Cursor to,JumpKind? kind)
+    {
+        if(from is {} here && here.Chapter==to.Chapter && here.Row==to.Row) return;
+        string start=from is {} left?Quote(b,left):"",end=kind is null or JumpKind.Contents?"":Quote(b,to);
+        Persist(db=>{
+            if(from is {} origin) db.AddJump(b.Id,JumpKind.Read,origin,start);
+            if(kind is {} how) db.AddJump(b.Id,how,to,end);
+        });
+    }
+    internal static string Quote(Book b,Cursor at)
+    {
+        if(at.Chapter<0 || at.Chapter>=b.Chapters.Length || at.Row<0) return "";
+        var lines=b.Chapters[at.Chapter].Paragraphs;
+        if(lines.Length==0) lines=Db.ReadChapter(b.Id,at.Chapter,b.Chapters[at.Chapter].Url)??[];
+        return at.Row<lines.Length?ReadingNavigation.Excerpt(lines[at.Row],at.Offset):"";
+    }
+    public static Page Jumps(Book b,Action<Page,Cursor> choose)
+    {
+        Page page=null!;
+        var clear=new UIBarButtonItem("清空",UIBarButtonItemStyle.Plain,(_,_)=>page.Ask("清空跳转历史？","只清除这本书的跳转记录，不影响阅读进度和书签。","清空",()=>{
+            Db.ClearJumps(b.Id);
+            page.Refresh();
+            UI.Report("已清空跳转历史");
+        },true)) {AccessibilityLabel="清空跳转历史",AccessibilityIdentifier="jumps.clear"};
+        page=new Page("跳转历史",p=>{
+            var records=Db.Jumps(b.Id).Where(x=>x.Chapter<b.Chapters.Length).ToArray();
+            p.NavigationItem.RightBarButtonItem=records.Length==0?null:clear;
+            if(records.Length==0) {
+                p.Empty("arrow.uturn.backward","还没有跳转记录","通过目录、书签或搜索跳转后，出发和到达的位置会保存在这里，每本书保留最近 20 条。");
+                return;
+            }
+            using var clock=new NSDateFormatter {
+                Locale=NSLocale.AutoUpdatingCurrentLocale,TimeZone=NSTimeZone.LocalTimeZone,
+                DateStyle=NSDateFormatterStyle.Short,TimeStyle=NSDateFormatterStyle.Short,DoesRelativeDateFormatting=true
+            };
+            foreach(var x in records) {
+                var (number,name)=ReadingNavigation.ChapterLabel(b.Chapters[x.Chapter].Title,x.Chapter);
+                string text=x.Text==""?name:x.Text,reason=x.Kind.Reason();
+                using var date=NSDate.FromTimeIntervalSince1970(x.At/1000.0);
+                string time=clock.ToString(date);
+                // VoiceOver reads the chapter, the sentence and then how the reader got there.
+                p.Add(new ListRow(text==""?number:text,Joined(" · ",text==""?"":number,reason,time),()=>choose(p,new(x.Chapter,x.Row,x.Offset))) {
+                    Label=text==""?number:$"{number}，{text}",Spoken=reason,Extra=[("时间",time)],
+                    Symbol=x.Kind switch {
+                        JumpKind.Contents=>"list.bullet",JumpKind.Bookmark=>"bookmark",JumpKind.Search=>"magnifyingglass",
+                        JumpKind.Paragraph=>"number",JumpKind.Timer=>"moon.zzz",_=>"book"
+                    },QuietSymbol=true,
+                    Options=[new("删除这条记录",()=>{Db.DeleteJump(x.Key);p.Refresh();UI.Report("已删除记录");},true,"trash")]
+                });
+            }
+        },plain:true);
+        return page;
+    }
     public static async Task EnsureChapter(Book b,int c,CancellationToken ct)
     {
         if (b.Chapters[c].Paragraphs.Length!=0) return;
@@ -283,6 +378,8 @@ static class Screens
         else if(currentChapter<0)
             currentChapter=Db.ShelfPosition(b.Id)?.Chapter??-1;
         string filter="";
+        // For an online book it matters which chapters can be read without a connection.
+        HashSet<int> saved=b.Source==""?[]:Db.Downloaded(b);
         var page=new Page("目录",p=>{
             bool searchable=b.Chapters.Length>20;
             if(searchable) p.Add("搜索目录",()=>p.Input("搜索目录","按章节名称筛选，清空即可显示全部",filter,text=>{
@@ -296,10 +393,13 @@ static class Screens
                 int c=i;
                 if(!Shown(b.Chapters[c].Title)) continue;
                 any=true;
-                p.Add(b.Chapters[c].Title,()=>choose(p,c,0),selected:c==currentChapter);
+                bool offline=saved.Contains(c);
+                p.Add(new ListRow(b.Chapters[c].Title,null,()=>choose(p,c,0)) {
+                    Selected=c==currentChapter,Disclosure=false,Mark=offline?"arrow.down.circle.fill":null,Extra=offline?[("离线","已下载")]:null
+                });
             }
-            if(!any) p.Add("没有匹配的章节");
-        });
+            if(!any) p.Empty("magnifyingglass","没有匹配的章节","可以换一个更短的关键词。");
+        },plain:true);
         bool Shown(string title)=>filter=="" || title.Contains(filter,StringComparison.OrdinalIgnoreCase);
         if(currentChapter>=0 && currentChapter<b.Chapters.Length) page.FocusRowOnOpen(currentChapter,b.Chapters.Length>20?1:0);
         return page;
@@ -309,8 +409,8 @@ static class Screens
         foreach(var mark in marks)
             p.Add($"{b.Chapters[mark.Chapter].Title}，第 {mark.Row+1} 段",()=>choose(p,mark.Chapter,mark.Row),mark.Label,
                 options:[new("删除书签",()=>{Db.Remove(b.Id,mark);p.Refresh();UI.Report("已删除书签");},true,"trash")]);
-        if (marks.Length==0) p.Add("还没有书签",null,"阅读时轻点段落，或在「更多」中选择「添加当前书签」。",symbol:"bookmark");
-    });
+        if (marks.Length==0) p.Empty("bookmark","还没有书签","阅读时轻点段落，或在「更多」中选择「添加当前书签」。");
+    },plain:true);
 
     static Page HistoryPage()=>new("阅读历史",q=>{
         var shelfMap=Db.Shelf().ToDictionary(e=>e.Id);
@@ -321,7 +421,7 @@ static class Screens
         var merged=activeItems.Concat(removedItems).OrderByDescending(x=>x.Opened)
             .ThenBy(x=>x.Entry?.Id??x.Removed?.Id,StringComparer.Ordinal).ToArray();
         if(merged.Length==0) {
-            q.Add("暂无阅读历史");
+            q.Empty("clock","暂无阅读历史","打开过的书会按时间排列在这里。");
             return;
         }
         using var formatter=new NSDateFormatter {
@@ -370,31 +470,38 @@ static class Screens
                 q.Add(h.Title,RestoreBook,detail,options:options,symbol:"arrow.counterclockwise.circle");
             }
         }
-    },showsLocalTime:true);
+    },showsLocalTime:true,plain:true);
+    static readonly UIColor Blue=UIColor.FromRGB(0,98,204),Orange=UIColor.FromRGB(196,88,0),Green=UIColor.FromRGB(36,125,60),
+        Purple=UIColor.FromRGB(122,68,178),Teal=UIColor.FromRGB(0,112,130),Slate=UIColor.FromRGB(95,95,102);
     public static Page Settings()=>new("设置",p=>{
-        p.Add("阅读与听书",()=>p.Push(Preferences()),symbol:"textformat.size");
-        p.Add("书源管理",()=>p.Push(Sources()),symbol:"globe");
-        p.Add("备份与恢复",()=>p.Push(Backups()),symbol:"externaldrive");
-        p.Add("WebDAV 同步",()=>p.Push(Sync()),symbol:"arrow.triangle.2.circlepath");
-        p.Add("阅读历史",()=>p.Push(HistoryPage()),symbol:"clock");
+        void Row(string name,Func<Page> next,string symbol,UIColor colour)=>
+            p.Add(new ListRow(name,null,()=>p.Push(next())) {Symbol=symbol,Tile=colour});
+        p.Header("阅读");
+        Row("阅读与听书",Preferences,"textformat.size",Orange);
+        Row("阅读历史",HistoryPage,"clock.fill",Purple);
+        p.Menu("书架显示方式",["封面","列表"],Option("shelfView",2),index=>{Prefs.SetInt(index,"shelfView");UI.Haptic();});
+        p.Header("内容与数据");
+        Row("书源管理",Sources,"globe",Blue);
+        Row("备份与恢复",Backups,"externaldrive.fill",Green);
+        Row("WebDAV 同步",Sync,"arrow.triangle.2.circlepath",Teal);
         p.Header("使用帮助");
         p.Add("阅读正文时，点按段落可添加书签或从本段朗读，也可以通过顶部目录和底部工具栏控制章节与朗读。");
         p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏或离开正文页后仍可继续，可通过底部迷你播放器控制朗读或返回正文。");
         p.Header("关于");
-        p.Add("隐私说明",()=>p.Push(Privacy()),symbol:"hand.raised");
-        p.Add("开源许可",()=>p.Push(Licenses()),symbol:"doc.text");
+        Row("隐私说明",Privacy,"hand.raised.fill",Blue);
+        Row("开源许可",Licenses,"doc.text.fill",Slate);
         string Info(string key)=>NSBundle.MainBundle.ObjectForInfoDictionary(key)?.ToString()??"";
-        p.Add("版本",null,$"{Info("CFBundleShortVersionString")}（{Info("CFBundleVersion")}）",symbol:"info.circle");
+        p.Add("版本",null,$"{Info("CFBundleShortVersionString")}（{Info("CFBundleVersion")}）");
     });
     static Page Privacy()=>new("隐私说明",p=>{
         p.Header("保存在本机");
-        p.Add("书籍正文、封面、阅读进度、书签、阅读历史、搜索历史、书源和设置都保存在本机，不会上传给开发者。");
+        p.Add("书籍正文、封面、阅读进度、书签、跳转记录、阅读历史、搜索历史、书源和设置都保存在本机，不会上传给开发者。");
         p.Add("ReadBox 不含广告、统计或跟踪组件，也不需要注册账号。");
         p.Header("会联网的功能");
-        p.Add("在线搜索和阅读",null,"搜索词和章节请求会直接发送到你导入并启用的书源网站，由对方按自己的政策处理。");
+        p.Add("在线搜索、阅读和下载",null,"搜索词、章节、下载和检查更新的请求会直接发送到你导入并启用的书源网站，由对方按自己的政策处理。");
         p.Add("WebDAV 同步",null,"只在你手动同步时，把书籍标识、阅读位置、时间和书签摘录发送到你填写的服务器。应用专用密码默认不保存，选择记住时存入本机钥匙串。");
         p.Header("你的控制");
-        p.Add("可以随时移除书籍、阅读历史、搜索历史和书源。导出的备份未加密，请自行妥善保存。");
+        p.Add("可以随时移除书籍、跳转记录、阅读历史、搜索历史和书源。导出的备份未加密，请自行妥善保存。");
     });
     static Page Licenses()=>new("开源许可",p=>{
         p.Header("使用的开源组件");
@@ -405,7 +512,8 @@ static class Screens
     });
 
     public static int Option(string key,int count)=>Math.Clamp((int)Prefs.IntForKey(key),0,count-1);
-    public static readonly int[] Minutes=[0,10,20,30,60];
+    public static readonly int[] Minutes=[0,AudioPlayer.ChapterEnd,10,20,30,60];
+    public static string SleepName(int minutes)=>minutes switch {0=>"关闭",AudioPlayer.ChapterEnd=>"读完本章",_=>$"{minutes} 分钟"};
     // 5% to 100% in 5% steps: 40% = DefaultSpeechRate (0.50), 60% = previous max (0.62), 100% = MaximumSpeechRate (1.00).
     public static readonly float[] Speeds=[
         .25f,.30f,.335f,.37f,.40f,.43f,.465f,AVSpeechUtterance.DefaultSpeechRate,
@@ -453,8 +561,20 @@ static class Screens
                 UI.Haptic();
             });
         }
+        // What the choices below look like on the page.
+        ListRow Sample() {
+            var palette=BookTheme.ForOption(Option("paper",4));
+            return new("排版预览") {
+                Paper=palette.Background,
+                Rich=new NSAttributedString(Book.Sample.Chapters[0].Paragraphs[1],new UIStringAttributes {
+                    Font=ReadingFont(),ForegroundColor=palette.Ink,
+                    ParagraphStyle=new NSMutableParagraphStyle {LineHeightMultiple=LineSpacing,LineBreakMode=UILineBreakMode.WordWrap}
+                })
+            };
+        }
         void Scale(int value) {Prefs.SetInt(value,"fontScale");UI.Haptic();}
         p.Header("正文");
+        p.Add(Sample());
         p.Add("正文字号",()=>p.Push(new Page("正文字号",q=>{
             for(int v=MinFontScale;v<=MaxFontScale;v+=10) {
                 int value=v;
@@ -464,8 +584,9 @@ static class Screens
             int next=Math.Clamp(FontScale+(up?10:-10),MinFontScale,MaxFontScale);
             if(next==FontScale) return null;
             Scale(next);
+            p.Replace(Sample());
             return next+"%";
-        },hint:"相对系统字号，每次调整 10%",symbol:"textformat.size");
+        },hint:"相对系统字号，每次调整 10%");
         var faces=Typefaces.Where(x=>x.Key is "" or "bold" || FaceName(x.Key)!=null).ToArray();
         p.Menu("正文字体",faces.Select(x=>x.Label).ToArray(),
             Math.Max(0,Array.FindIndex(faces,x=>x.Key==(Prefs.StringForKey("typeface")??""))),
@@ -503,9 +624,12 @@ static class Screens
         p.Add("定时停止",()=>p.Push(new Page("定时停止",q=>{
             foreach(int minutes in Minutes) {
                 int value=minutes;
-                q.Add(value==0?"关闭":$"{value} 分钟",()=>{player.SetSleep(value);UI.Haptic();q.Back();},selected:value==player.SleepMinutes);
+                q.Add(SleepName(value),()=>{player.SetSleep(value);UI.Haptic();q.Back();},selected:value==player.SleepMinutes);
             }
             q.Add("正在朗读时立即开始计时，否则从下次朗读开始。到时停止一次，之后自动关闭。");
+            if(SleepReturn.Pending is not {} place) return;
+            q.Header("上一次定时");
+            q.Add("回到定时开始处",SleepReturn.Go,Db.FindEntry(place.Id)?.Title,symbol:"moon.zzz");
         })),player.SleepLabel);
     });
 
@@ -698,7 +822,7 @@ static class Screens
                     picker.WasCancelled+=(_,_)=>File.Delete(file);
                     p.PresentViewController(picker,UI.Animate,null);
                 } catch {File.Delete(file);throw;}
-            })), $"共 {all.Count} 个，包含已停用的书源");
+            })), $"共 {all.Count} 个，包含已停用的书源",symbol:"square.and.arrow.up");
         foreach(var g in all.GroupBy(s=>s.Group)) {
             p.Header(g.Key==""?"未分组":g.Key);
             foreach(var source in g) {
@@ -765,7 +889,7 @@ static class Screens
             return ScopeLabels[next];
         },hint:"可选全部、按书名或按作者");
         var sources=Db.Sources().Where(s=>s.Runnable).ToList();
-        if (sources.Count==0) p.Add("暂无可用的文字书源，请在「设置 → 书源管理」中导入或查看原因。");
+        if (sources.Count==0) p.Empty("globe","暂无可用的书源","请在「设置 → 书源管理」中导入书源，或查看已有书源不可用的原因。");
         foreach(var src in sources) {
             bool hasSearch=src.Rule("searchUrl")!="";
             var categories=src.Categories().ToArray();
@@ -833,44 +957,44 @@ static class Screens
             string title=loaded?.Title??hit.Name;
             string author=loaded?.Author is {Length:>0} a?a:hit.Author;
             string intro=loaded?.Intro is {Length:>0} i?i:hit.Intro;
-            p.Header(title);
-            p.Add("作者",null,string.IsNullOrWhiteSpace(author)?"无":author,symbol:"person");
-            p.Add("简介",null,string.IsNullOrWhiteSpace(intro)?"无":intro,symbol:"text.alignleft");
+            string bookId=loaded?.Id ?? Book.Key(hit.Link);
+            var existing=Db.ShelfPosition(bookId);
+            bool hasProgress=existing?.Modified>0;
+            var buttons=new List<(string,string,bool,Action)>();
+            if(existing!=null) buttons.Add((hasProgress?"继续阅读":"开始阅读","book.fill",true,()=>p.Work("正在打开图书",async ct=>{
+                var saved=await Storage(db=>db.Open(bookId,false),ct);
+                var latest=Db.ShelfPosition(bookId) ?? existing;
+                int c=Math.Clamp(latest.Chapter,0,saved.Chapters.Length-1);
+                await EnsureChapter(saved,c,ct);
+                ct.ThrowIfCancellationRequested();
+                if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.Row));
+            })));
+            else if(loaded is {} fresh) buttons.Add(("加入书架","plus",true,()=>p.Work("正在加入书架",async ct=>{
+                await SaveToShelf(fresh,previous,ct);
+                UI.SuccessHaptic();
+                p.Refresh();
+                UI.Report($"已将《{fresh.Title}》加入书架");
+            })));
+            string status=existing==null?(loaded==null?hit.Source.Name:$"共 {loaded.Chapters.Length} 章")
+                :hasProgress && loaded!=null && existing.Chapter<loaded.Chapters.Length?loaded.Chapters[existing.Chapter].Title
+                :hasProgress?$"第 {existing.Chapter+1} 章":"已在书架，还没有读";
+            p.Add(new ListRow(title) {Top=new(title,author,status,existing==null?"online:"+title:bookId,existing==null?null:()=>Db.Cover(bookId)) {Buttons=buttons.ToArray()}});
+            if(!string.IsNullOrWhiteSpace(intro)) {
+                p.Header("简介");
+                p.Add(intro.Trim());
+            }
+            p.Header("内容");
             if(fetching) {
                 p.Add("目录加载中",null,"正在从书源读取目录与简介，请稍候",loading:true);
             } else if(loaded!=null) {
                 var book=loaded;
-                p.Add("目录",()=>p.Push(Contents(book,(q,c,r)=>Read(q,book,c,r))),$"共 {book.Chapters.Length} 章，可查看并试读",symbol:"list.bullet");
+                p.Add("目录",()=>p.Push(Contents(book,(q,c,r)=>Read(q,book,c,r,JumpKind.Contents))),$"共 {book.Chapters.Length} 章，可查看并试读",symbol:"list.bullet");
             } else {
                 p.Add("目录加载失败",LoadNow,(loadError??"未能获取目录")+"，可重试",symbol:"exclamationmark.triangle");
             }
             p.Add("来源",()=>SearchBox(p,title,previous,excludeSourceUrl:hit.Source.Url),
                 $"{hit.Source.Name} · 可在其他来源中搜索此书",symbol:"arrow.triangle.2.circlepath");
-            string bookId=loaded?.Id ?? Book.Key(hit.Link);
-            if(Db.ShelfPosition(bookId) is {} existing) {
-                bool hasProgress=existing.Modified>0;
-                string readTitle=hasProgress?"继续阅读":"开始阅读";
-                string readDetail=loaded!=null && existing.Chapter>=0 && existing.Chapter<loaded.Chapters.Length
-                    ? loaded.Chapters[existing.Chapter].Title
-                    : (hasProgress ? $"第 {existing.Chapter+1} 章" : "从第一章开始");
-                p.Add(readTitle,()=>p.Work("正在打开图书",async ct=>{
-                    var saved=await Storage(db=>db.Open(bookId,false),ct);
-                    var latest=Db.ShelfPosition(bookId) ?? existing;
-                    int c=Math.Clamp(latest.Chapter,0,saved.Chapters.Length-1);
-                    await EnsureChapter(saved,c,ct);
-                    ct.ThrowIfCancellationRequested();
-                    if(p.NavigationController?.TopViewController==p) p.Push(new Reader(saved,c,latest.Row));
-                }),readDetail,symbol:"book.fill");
-                p.Add("从书架移除",()=>ConfirmRemoveBook(p,bookId,title,p.Refresh),destructive:true);
-            } else if(loaded!=null) {
-                var book=loaded;
-                p.Add("加入书架",()=>p.Work("正在加入书架",async ct=>{
-                    await SaveToShelf(book,previous,ct);
-                    UI.SuccessHaptic();
-                    p.Refresh();
-                    UI.Report($"已将《{book.Title}》加入书架");
-                }),$"共 {book.Chapters.Length} 章，加入后可在书架阅读",symbol:"plus.circle.fill");
-            }
+            if(existing!=null) p.Add("从书架移除",()=>ConfirmRemoveBook(p,bookId,title,p.Refresh),destructive:true);
         });
         detail.BeginInvokeOnMainThread(LoadNow);
         return detail;

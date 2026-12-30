@@ -24,6 +24,7 @@ public class ReaderScene : UIWindowSceneDelegate
     {
         Window = new UIWindow((UIWindowScene)scene);
         UI.Window=Window;
+        Window.TintColor=UI.Accent;
         bool libraryReady=false;
         try {
             SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());

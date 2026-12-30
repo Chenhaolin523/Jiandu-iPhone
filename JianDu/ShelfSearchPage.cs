@@ -46,6 +46,7 @@ sealed class ShelfSearchPage : UITableViewController, IUISearchBarDelegate
     {
         base.ViewDidLoad();
         TableView.KeyboardDismissMode=UIScrollViewKeyboardDismissMode.OnDrag;
+        UI.MakePlain(TableView);
         UI.Layout(TableView);
         ReloadMatches();
     }

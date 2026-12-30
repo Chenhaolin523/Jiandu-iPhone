@@ -70,7 +70,7 @@ partial class Reader : UITableViewController
         play=new(playButton);
         rewind=new(backButton);
         fastForward=new(forwardButton);
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,Choose,chapter)));
+        NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,(p,c,r)=>Choose(p,new(c,r),JumpKind.Contents),chapter)));
         NavigationItem.BackButtonTitle="正文";
         UIBarButtonItem Tool(string symbol,string label,Action run)=>new(UIImage.GetSystemImage(symbol)!,
             UIBarButtonItemStyle.Plain,(_,_)=>run()){AccessibilityLabel=label,Width=44};
@@ -80,7 +80,7 @@ partial class Reader : UITableViewController
         more=new UIBarButtonItem(UIImage.GetSystemImage("ellipsis.circle")!,BuildMoreMenu()) {
             AccessibilityLabel="更多",
             Width=44,
-            AccessibilityHint="显示搜索、章节、书签、快进距离和设置",
+            AccessibilityHint="显示搜索、跳转历史、书签、章节、定时和设置",
             AccessibilityIdentifier="reader.more"
         };
         previous.AccessibilityIdentifier="reader.previous";
@@ -97,16 +97,22 @@ partial class Reader : UITableViewController
     {
         Change(StepOrigin+delta,0,focusContent:false);
     }
-    void Choose(Page p,int c,int r)
+    // The place being read or heard right now.
+    Cursor Here=>speaking?new(AudioPlayer.Shared.Chapter,AudioPlayer.Shared.Row,AudioPlayer.Shared.Offset):new(chapter,row,offset);
+    // Used by pages on top of the reader. Without a kind the destination already has its own record.
+    internal void Choose(Page p,Cursor to,JumpKind? kind)
     {
+        int c=to.Chapter;
         if (c<0 || c>=book.Chapters.Length) return;
         p.Work("正在打开章节",async ct=>{
             await Screens.EnsureChapter(book,c,ct);
             ct.ThrowIfCancellationRequested();
             if(p.NavigationController is not {} nav || nav.TopViewController!=p || NavigationController!=nav) return;
+            var from=Here;
             needsForegroundReveal=false;
-            chapter=c;row=Math.Clamp(r,0,Lines.Length-1);offset=0;
-            AudioPlayer.Shared.SelectLocation(book,chapter,row);
+            chapter=c;row=Math.Clamp(to.Row,0,Lines.Length-1);offset=Math.Clamp(to.Offset,0,Math.Max(0,Lines[row].Length-1));
+            Screens.RecordJump(book,from,new(chapter,row,offset),kind);
+            AudioPlayer.Shared.SelectLocation(book,chapter,row,offset);
             nav.PopToViewController(this,UI.Animate);
         });
     }
@@ -246,6 +252,11 @@ partial class Reader : UITableViewController
             savedToolbarStyle=savedToolbarEdge=null;
         }
         if(NavigationController is {} container) container.OverrideUserInterfaceStyle=UIUserInterfaceStyle.Unspecified;
+        if(IsMovingFromParentViewController) {
+            var left=Here;
+            string sentence=Screens.Quote(book,left);
+            Persist(db=>db.AddJump(book.Id,JumpKind.Left,left,sentence));
+        }
         if(speaking) needsForegroundReveal=true;
         if(commitReadingPosition && !speaking && !needsForegroundReveal) {
             Save(row,true);
@@ -426,13 +437,9 @@ partial class Reader : UITableViewController
         public void Configure(string title,nint section,int total,BookTheme.Palette palette)
         {
             Tag=section;
-            var headingFont=UIFont.PreferredTitle2 ?? UI.BodyFont;
-            if(headingFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-                UIFont.FromDescriptor(bold,0) is {} weighted)
-                headingFont=weighted;
             eyebrow.Text=$"第 {(int)section+1} / {total} 章";
             eyebrow.TextColor=palette.Muted;
-            label.Font=headingFont;
+            label.Font=UI.Bold(UIFont.PreferredTitle1);
             label.Text=title;
             label.TextColor=palette.Ink;
             rule.BackgroundColor=palette.Rule;
@@ -555,7 +562,7 @@ partial class Reader : UITableViewController
         if(saved) {
             if(cell.AccessoryView is not UIImageView) {
                 var mark=new UIImageView(UIImage.GetSystemImage("bookmark.fill")) {
-                    TintColor=UIColor.SystemBlue,IsAccessibilityElement=false
+                    TintColor=UIColor.SystemRed,IsAccessibilityElement=false
                 };
                 mark.SizeToFit();
                 cell.AccessoryView=mark;
@@ -614,13 +621,15 @@ partial class Reader : UITableViewController
     void OpenBookSearch()
     {
         if(!active || PresentedViewController!=null) return;
-        PresentViewController(BookSearchSheet.Create(book,JumpToSearchMatch),UI.Animate,null);
+        PresentViewController(BookSearchSheet.Create(book,(c,r,at)=>JumpTo(new(c,r,at),JumpKind.Search)),UI.Animate,null);
     }
-    async void JumpToSearchMatch(int targetChapter,int targetRow,int targetOffset)
+    internal async void JumpTo(Cursor to,JumpKind? kind)
     {
+        int targetChapter=to.Chapter;
         if(!active || targetChapter<0 || targetChapter>=book.Chapters.Length) return;
         CancelPendingFocus();
         CancelChapterAnnounce();
+        var from=Here;
         bool wasPlaying=IsPlayingThisBook;
         if(wasPlaying) Pause();
         if(loading is {} prev) { loading=null; requestedChapter=null; prev.Cancel(); }
@@ -629,9 +638,10 @@ partial class Reader : UITableViewController
         try {
             await LoadSection(targetChapter,task.Token);
             if(!active || task.IsCancellationRequested || loading!=task) return;
-            int clampedRow=Math.Clamp(targetRow,0,Math.Max(0,book.Chapters[targetChapter].Paragraphs.Length-1));
+            int clampedRow=Math.Clamp(to.Row,0,Math.Max(0,book.Chapters[targetChapter].Paragraphs.Length-1));
             SelectPosition(targetChapter,clampedRow,true);
-            offset=Math.Clamp(targetOffset,0,Math.Max(0,Lines[row].Length-1));
+            offset=Math.Clamp(to.Offset,0,Math.Max(0,Lines[row].Length-1));
+            Screens.RecordJump(book,from,new(chapter,row,offset),kind);
             AudioPlayer.Shared.SelectLocation(book,chapter,row,offset);
             Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             SyncChapterButtons();
@@ -639,7 +649,7 @@ partial class Reader : UITableViewController
             UI.Haptic();
         } catch(OperationCanceledException) {}
         catch(Exception ex) {
-            if(active && loading==task) this.Notice("无法跳转到搜索位置",ex.Message);
+            if(active && loading==task) this.Notice("无法跳转到该位置",ex.Message);
         } finally { if(loading==task) loading=null; }
     }
     UIMenu BuildMoreMenu()=>UIMenu.Create("",[UIDeferredMenuElement.CreateUncached(completion=>completion(BuildMoreActions()))]);
@@ -652,25 +662,41 @@ partial class Reader : UITableViewController
             if(destructive) act.Attributes=UIMenuElementAttributes.Destructive;
             return act;
         }
-        items.Add(Item("搜索","magnifyingglass",OpenBookSearch));
-        if(StepOrigin>0) items.Add(Item("上一章","backward.end",()=>StepChapter(-1)));
-        if(StepOrigin+1<book.Chapters.Length) items.Add(Item("下一章","forward.end",()=>StepChapter(1)));
-        items.Add(Item("跳到指定段落","number",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
+        void Group(params UIMenuElement[] children)=>
+            items.Add(UIMenu.Create("",null,UIMenuIdentifier.None,UIMenuOptions.DisplayInline,children));
+        bool saved=marked.Contains((chapter,selected));
+        Group(Item("搜索","magnifyingglass",OpenBookSearch),
+            Item("跳转历史","arrow.uturn.backward",()=>this.Push(Screens.Jumps(book,(p,to)=>Choose(p,to,null)))),
+            Item("查看书签","bookmark",()=>this.Push(Screens.Marks(book,(p,c,r)=>Choose(p,new(c,r),JumpKind.Bookmark)))),
+            Item(saved?"删除当前书签":"添加当前书签",saved?"bookmark.slash":"bookmark.fill",()=>Bookmark(chapter,selected)));
+        var steps=new List<UIMenuElement>();
+        if(StepOrigin>0) steps.Add(Item("上一章","backward.end",()=>StepChapter(-1)));
+        if(StepOrigin+1<book.Chapters.Length) steps.Add(Item("下一章","forward.end",()=>StepChapter(1)));
+        steps.Add(Item("跳到指定段落","number",()=>this.Input("跳到指定段落",$"请输入 1 到 {Lines.Length} 之间的段落编号",(selected+1).ToString(),text=>{
             if(!int.TryParse(text,out int target) || target<1 || target>Lines.Length) {
                 this.Notice("段落编号超出范围",$"可输入 1 到 {Lines.Length}"); return;
             }
+            var from=Here;
             if(IsPlayingThisBook) Pause();
             SelectPosition(chapter,target-1,true);
+            Screens.RecordJump(book,from,new(chapter,row),JumpKind.Paragraph);
             AudioPlayer.Shared.SyncPosition(book,chapter,row,0);
             Persist(db=>db.RecordHistory(book,chapter,row,openedAt));
             Reveal(true);
         })));
-        items.Add(Item("查看书签","bookmark",()=>this.Push(Screens.Marks(book,Choose))));
-        items.Add(Item(marked.Contains((chapter,selected))?"删除当前书签":"添加当前书签",
-            marked.Contains((chapter,selected))?"bookmark.slash":"bookmark.fill",()=>Bookmark(chapter,selected)));
-        items.Add(DistanceMenu());
-        items.Add(Item("阅读与听书设置","textformat.size",()=>this.Push(Screens.Preferences())));
-        if(speaking) items.Add(Item("停止朗读","stop.circle",Stop,destructive:true));
+        Group(steps.ToArray());
+        var listening=new List<UIMenuElement> {DistanceMenu(),SleepMenu()};
+        if(SleepReturn.For(book.Id)) listening.Add(Item("回到定时开始处","moon.zzz",SleepReturn.Go));
+        if(speaking) listening.Add(Item("停止朗读","stop.circle",Stop,destructive:true));
+        Group(listening.ToArray());
+        var rest=new List<UIMenuElement>();
+        if(book.Source!="" && Db.ShelfPosition(book.Id)!=null) rest.Add(UIMenu.Create("离线下载",UIImage.GetSystemImage("arrow.down.circle"),
+            UIMenuIdentifier.None,(UIMenuOptions)0,[
+                Item("下载全书","arrow.down.circle",()=>DownloadCenter.Shared.Start(book.Id)),
+                Item($"下载后面 {Offline.Ahead} 章","arrow.down.to.line",()=>DownloadCenter.Shared.Start(book.Id,Here.Chapter))
+            ]));
+        rest.Add(Item("阅读与听书设置","textformat.size",()=>this.Push(Screens.Preferences())));
+        Group(rest.ToArray());
         return items.ToArray();
     }
     async void Change(int c,int n,bool listening=false,bool focusContent=true)

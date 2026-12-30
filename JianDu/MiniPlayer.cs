@@ -69,10 +69,7 @@ sealed class MiniPlayerBar : UIView
         backdrop.Layer.BorderColor=UIColor.Separator.CGColor;
         card.AddSubview(backdrop);
 
-        var titleFont=UIFont.PreferredSubheadline ?? UI.BodyFont;
-        if(titleFont.FontDescriptor.CreateWithTraits(UIFontDescriptorSymbolicTraits.Bold) is {} bold &&
-            UIFont.FromDescriptor(bold,0) is {} weighted)
-            titleLabel.Font=weighted;
+        titleLabel.Font=UI.Bold(UIFont.PreferredSubheadline);
 
         coverView.Layer.CornerRadius=5;
         var coverWidth=coverView.WidthAnchor.ConstraintEqualTo(30);
@@ -253,6 +250,12 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     const float BarHeight=68f;
     NSLayoutConstraint? playerBottom;
     bool barVisible=true;
+    // Hidden downloads. The listener can move it out of the way.
+    readonly DownloadBubble bubble=new() {Hidden=true};
+    bool bubbleLeft;
+    double bubbleLift;
+    CGPoint dragStart;
+    NSObject? activeObserver;
 #if READBOX_TAB_ACCESSORY
     // Trial build only: the system places the player and draws its glass on iOS 26 and later.
     UITabAccessory? accessory;
@@ -268,6 +271,13 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         AudioPlayer.Shared.StateChanged+=OnAudioChanged;
         AudioPlayer.Shared.NoticeRequested+=OnAudioNotice;
         ViewControllerSelected+=(_,_)=>UpdateMiniBarVisibility();
+        bubble.OnLeft=()=>bubbleLeft;
+        bubble.SwitchSide=()=>{bubbleLeft=!bubbleLeft;SettleBubble();UI.Say(bubbleLeft?"已移到左侧":"已移到右侧");};
+        bubble.AddGestureRecognizer(new UIPanGestureRecognizer(DragBubble));
+        root.AddSubview(bubble);
+        DownloadCenter.Shared.Changed+=UpdateBubble;
+        DownloadCenter.Shared.JobsChanged+=RefreshDownloads;
+        activeObserver=UIApplication.Notifications.ObserveDidBecomeActive((_,_)=>BeginInvokeOnMainThread(SleepReturn.Ask));
 #if READBOX_TAB_ACCESSORY
         if(OperatingSystem.IsIOSVersionAtLeast(26)) {
             miniBar.JoinSystemAccessory();
@@ -285,6 +295,107 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
             playerBottom,
             miniBar.HeightAnchor.ConstraintGreaterThanOrEqualTo(BarHeight)
         ]);
+    }
+    public override void ViewDidAppear(bool animated)
+    {
+        base.ViewDidAppear(animated);
+        SleepReturn.Ask();
+    }
+    // While the progress sheet is up, the page below waits. The sheet asks again when it has gone.
+    internal void RefreshDownloads()
+    {
+        if(UI.Top()==this && (SelectedViewController as UINavigationController)?.TopViewController is Page {ShowsDownloads:true} page) page.RefreshInPlace();
+    }
+    void UpdateBubble()
+    {
+        if(DownloadCenter.Shared.Current is not {} job || DownloadSheet.Visible) {
+            if(!bubble.Hidden) { bubble.Hidden=true;UpdateInsets(); }
+            return;
+        }
+        bubble.Render(job);
+        if(bubble.Hidden) ShowBubble(focus:false);
+    }
+    internal void ShowBubble(bool focus)
+    {
+        if(DownloadCenter.Shared.Current is not {} job) { UpdateBubble();return; }
+        bubble.Render(job);
+        bool arrived=bubble.Hidden;
+        bubble.Hidden=false;
+        PlaceBubble();
+        UpdateInsets();
+        if(arrived && UI.Animate) {
+            bubble.Transform=CGAffineTransform.MakeScale(.4f,.4f);
+            UIView.Animate(.25,()=>{bubble.Transform=CGAffineTransform.MakeIdentity();});
+        }
+        if(focus && UIAccessibility.IsVoiceOverRunning) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,bubble);
+    }
+    // Above whatever occupies the bottom of the current page: tab bar, mini player or the reader's toolbar.
+    double BubbleFloor(UIView root)
+    {
+        double height=root.Bounds.Height,covered=root.SafeAreaInsets.Bottom;
+        void Clear(UIView? bar) {
+            if(bar==null || bar.Hidden || bar.Window==null) return;
+            var place=bar.ConvertRectToView(bar.Bounds,root);
+            if(place.Height>0 && place.Y>height/2) covered=Math.Max(covered,height-place.Y);
+        }
+        Clear(TabBar);
+        if(barVisible) Clear(miniBar);
+        if(SelectedViewController is UINavigationController {ToolbarHidden:false} nav) Clear(nav.Toolbar);
+        return height-covered-12-DownloadBubble.Size;
+    }
+    double BubbleCeiling(UIView root)=>root.SafeAreaInsets.Top+60;
+    void PlaceBubble()
+    {
+        if(View is not {} root || bubble.Hidden || root.Bounds.Width<=0) return;
+        double floor=BubbleFloor(root),size=DownloadBubble.Size;
+        bubbleLift=Math.Clamp(bubbleLift,0,Math.Max(0,floor-BubbleCeiling(root)));
+        double x=bubbleLeft?root.SafeAreaInsets.Left+14:root.Bounds.Width-root.SafeAreaInsets.Right-14-size;
+        bubble.Center=new CGPoint(x+size/2,floor-bubbleLift+size/2);
+        root.BringSubviewToFront(bubble);
+    }
+    void SettleBubble()
+    {
+        if(UI.Animate) UIView.Animate(.25,PlaceBubble); else PlaceBubble();
+    }
+    void DragBubble(UIPanGestureRecognizer pan)
+    {
+        if(View is not {} root) return;
+        if(pan.State==UIGestureRecognizerState.Began) dragStart=bubble.Center;
+        var moved=pan.TranslationInView(root);
+        var center=new CGPoint(dragStart.X+moved.X,dragStart.Y+moved.Y);
+        if(pan.State==UIGestureRecognizerState.Changed) bubble.Center=center;
+        if(pan.State is not (UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled)) return;
+        bubbleLeft=center.X<root.Bounds.Width/2;
+        bubbleLift=BubbleFloor(root)-(center.Y-DownloadBubble.Size/2);
+        SettleBubble();
+    }
+    // Shows a place in a book, whichever page is open.
+    public void OpenPlace(string id,Cursor to)
+    {
+        if(SelectedViewController is not UINavigationController nav) return;
+        if(nav.TopViewController is Reader open && open.BookId==id) { open.JumpTo(to,null);return; }
+        if(nav.TopViewController is Page page && nav.ViewControllers?.OfType<Reader>().LastOrDefault(x=>x.BookId==id) is {} below) {
+            below.Choose(page,to,null);
+            return;
+        }
+        _=OpenSavedPlace(nav,id,to);
+    }
+    static async Task OpenSavedPlace(UINavigationController nav,string id,Cursor to)
+    {
+        var owner=nav.TopViewController;
+        try {
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var book=await Task.Run(()=>{using var db=new Library(State.DatabasePath,prepared:true);return db.Open(id,false);});
+            int c=Math.Clamp(to.Chapter,0,book.Chapters.Length-1);
+            await Screens.EnsureChapter(book,c,timeout.Token);
+            if(nav.TopViewController!=owner) return;
+            var place=new Cursor(c,Math.Clamp(to.Row,0,book.Chapters[c].Paragraphs.Length-1),to.Offset);
+            Screens.RecordJump(book,State.Db.ShelfPosition(id) is {} at?new Cursor(at.Chapter,at.Row):null,place,null);
+            AudioPlayer.Shared.SelectLocation(book,place.Chapter,place.Row,place.Offset);
+            nav.PushViewController(new Reader(book,place.Chapter,place.Row),UI.Animate);
+        } catch(Exception ex) {
+            owner?.Notice("无法打开正文",ex is OperationCanceledException?"请求超时，请重试。":ex.Message);
+        }
     }
     public void AttachNavigationControllers(UINavigationController[] controllers)
     {
@@ -309,11 +420,13 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     public void DidShowViewController(UINavigationController nav,UIViewController viewController,bool animated)
     {
         if(SelectedViewController==nav) UpdateMiniBarVisibility(viewController);
+        // The reader's toolbar replaces the tab bar without a layout pass of this view.
+        SettleBubble();
     }
     public override void ViewDidLayoutSubviews()
     {
         base.ViewDidLayoutSubviews();
-        if(View is not {} root || playerBottom==null) return;
+        if(View is not {} root || playerBottom==null) { PlaceBubble();return; }
         root.BringSubviewToFront(miniBar);
         nfloat bottom=root.SafeAreaInsets.Bottom;
         if(barVisible && !TabBar.Hidden && TabBar.IsDescendantOfView(root)) {
@@ -323,6 +436,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
         }
         if(playerBottom.Constant!=-bottom) playerBottom.Constant=-bottom;
         UpdateInsets();
+        PlaceBubble();
     }
     void UpdateMiniBarVisibility(UIViewController? incoming=null)
     {
@@ -347,6 +461,9 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     {
         if(ViewControllers==null) return;
         nfloat inset=barVisible?Math.Max(BarHeight,(float)miniBar.Bounds.Height):0;
+        // The last row can scroll clear of the floating download. Pages with their own toolbar keep their layout.
+        bool ownToolbar=(SelectedViewController as UINavigationController)?.TopViewController?.HidesBottomBarWhenPushed==true;
+        if(!bubble.Hidden && !ownToolbar) inset+=DownloadBubble.Size+12;
         var extra=new UIEdgeInsets(0,0,inset,0);
         foreach(var vc in ViewControllers)
             if(vc.AdditionalSafeAreaInsets!=extra) vc.AdditionalSafeAreaInsets=extra;

@@ -4,8 +4,29 @@ using Foundation;
 using UIKit;
 
 // One description of a list row. Every table builds its cells, menus and VoiceOver output from it.
+enum RowLook { List, Continue, Empty }
 sealed record ListRow(string Name,string? Detail=null,Action? Run=null)
 {
+    public RowLook Look {get;init;}
+    // One line of the cover grid. The row itself is only a container.
+    public ListRow[]? Books {get;init;}
+    public BookTop? Top {get;init;}
+    // VoiceOver name, when it should say more than the visible title.
+    public string? Label {get;init;}
+    public string? Author {get;init;}
+    // News about the row, in front of the detail and in its own colour.
+    public string? Badge {get;init;}
+    // Under a cover there is room for one short status.
+    public string? Short {get;init;}
+    // Read so far, from 0 to 1.
+    public float? Share {get;init;}
+    // Colour behind the symbol, as in the system settings.
+    public UIColor? Tile {get;init;}
+    // Paper colour of a text sample. The sample brings its own font as well.
+    public UIColor? Paper {get;init;}
+    // A small state symbol at the end of the row. Say it in Extra as well.
+    public string? Mark {get;init;}
+    public bool Holds(string name)=>Books==null?Name==name:Books.Any(x=>x.Name==name);
     public Page.Option[]? Options {get;init;}
     public Page.MenuChoice? Menu {get;init;}
     public string? Symbol {get;init;}
@@ -45,19 +66,34 @@ sealed class ListCell(UITableViewCellStyle style,string reuse) : UITableViewCell
         adjusted=onAdjusted;
         bool roomy=!UI.Large && table.Bounds.Width>=360;
         var content=UI.Text(row.Name,row.Detail);
+        if(row.CoverKey!=null) content.TextProperties.Font=UIFont.PreferredHeadline ?? UI.BodyFont;
         if(row.Rich!=null) content.AttributedText=row.Rich;
+        if(row.Badge is {Length:>0} badge) content.SecondaryAttributedText=Look.Status(badge,row.Detail,UIFont.PreferredSubheadline);
         if(row.Destructive) content.TextProperties.Color=UIColor.SystemRed;
         if(roomy && row.CoverKey is {} key) {
-            content.Image=BookArt.Cover(key,row.Name,row.CoverData);
-            content.ImageProperties.MaximumSize=new CGSize(44,60);
-            content.ImageProperties.CornerRadius=6;
+            content.Image=BookArt.Cover(key,row.Name,row.CoverData,52,75);
+            content.ImageProperties.MaximumSize=new CGSize(52,75);
+            content.ImageToTextPadding=14;
         } else if((roomy || row.KeepSymbol) && row.Symbol is {Length:>0} symbol) {
-            content.Image=UIImage.GetSystemImage(symbol);
-            content.ImageProperties.TintColor=row.QuietSymbol?UI.DetailColor:UIColor.SystemBlue;
-            content.ImageProperties.MaximumSize=new CGSize(24,24);
+            if(row.Tile is {} colour) content.Image=BookArt.Tile(symbol,colour);
+            else {
+                content.Image=UIImage.GetSystemImage(symbol);
+                content.ImageProperties.TintColor=row.QuietSymbol?UI.DetailColor:UI.Accent;
+                content.ImageProperties.MaximumSize=new CGSize(24,24);
+            }
         }
         ContentConfiguration=content;
-        BackgroundConfiguration=null;
+#pragma warning disable CA1422
+        BackgroundConfiguration=UI.IsPlain(table)?UIBackgroundConfiguration.ListPlainCellConfiguration:null;
+        if(row.Paper is {} paper) {
+            content.TextProperties.AdjustsFontForContentSizeCategory=false;
+            content.DirectionalLayoutMargins=new NSDirectionalEdgeInsets(20,20,20,20);
+            ContentConfiguration=content;
+            var sheet=UIBackgroundConfiguration.ListGroupedCellConfiguration;
+            sheet.BackgroundColor=paper;
+            BackgroundConfiguration=sheet;
+        }
+#pragma warning restore CA1422
         AccessoryView=null;
         Accessory=UITableViewCellAccessory.None;
         if(row.Loading) {
@@ -66,13 +102,20 @@ sealed class ListCell(UITableViewCellStyle style,string reuse) : UITableViewCell
             AccessoryView=spinner;
         } else if(row.Options is {Length:>0} options && run!=null) AccessoryView=MoreButton(options,run);
         else if(row.Selected) Accessory=UITableViewCellAccessory.Checkmark;
+        else if(row.Mark is {} mark) {
+            var state=new UIImageView(UIImage.GetSystemImage(mark)) {TintColor=UI.DetailColor,IsAccessibilityElement=false};
+            state.SizeToFit();
+            AccessoryView=state;
+        }
         else if(row.Disclosure && !row.Destructive && row.Run!=null && row.Adjust==null)
             Accessory=UITableViewCellAccessory.DisclosureIndicator;
         SelectionStyle=row.Run==null?UITableViewCellSelectionStyle.None:UITableViewCellSelectionStyle.Default;
 
         IsAccessibilityElement=true;
         AccessibilityIdentifier=identifier;
-        AccessibilityLabel=row.Name;
+        AccessibilityLabel=row.Label??row.Name;
+        // Voice Control users say what they can see.
+        this.SetInputLabels(row.Name);
         AccessibilityValue=row.Spoken??row.Detail;
         AccessibilityHint=row.Hint;
         var traits=row.Run==null?UIAccessibilityTrait.StaticText:UIAccessibilityTrait.Button;
@@ -100,12 +143,17 @@ sealed class ListCell(UITableViewCellStyle style,string reuse) : UITableViewCell
     void Apply(bool forward)
     {
         if(row.Adjust?.Invoke(forward) is not string value) return;
+        SetDetail(value);
+        adjusted?.Invoke(value);
+    }
+    public string RowName=>row.Name;
+    public void SetDetail(string value)
+    {
         if(ContentConfiguration is UIListContentConfiguration content) {
             content.SecondaryText=value;
             ContentConfiguration=content;
         }
         AccessibilityValue=value;
-        adjusted?.Invoke(value);
     }
     public override void AccessibilityIncrement()=>Apply(true);
     public override void AccessibilityDecrement()=>Apply(false);
@@ -174,6 +222,44 @@ sealed class BusyNotice : IDisposable
         shown=false;
         owner.NavigationItem.Prompt=null;
         if(cancel!=null) owner.NavigationItem.RightBarButtonItems=hidden;
+    }
+}
+
+// Speaks a count that can change faster than VoiceOver talks. Each count waits for the one before, and only the latest
+// is spoken, so counts never pile up. They are queued and do not cut off a row that is being read.
+sealed class SpokenProgress : IDisposable
+{
+    readonly Func<string?> latest;
+    readonly NSObject finished;
+    NSTimer? patience;
+    string last="";
+    bool talking,closed;
+    public SpokenProgress(Func<string?> latest)
+    {
+        this.latest=latest;
+        finished=NSNotificationCenter.DefaultCenter.AddObserver(UIView.AnnouncementDidFinishNotification,_=>Next());
+    }
+    void Next()
+    {
+        patience?.Invalidate();patience=null;
+        talking=false;
+        Changed();
+    }
+    public void Changed()
+    {
+        if(closed || talking || !UIAccessibility.IsVoiceOverRunning || latest() is not {Length:>0} text || text==last) return;
+        last=text;
+        talking=true;
+        // VoiceOver does not always report the end, for example when the listener moved on.
+        patience=NSTimer.CreateScheduledTimer(TimeSpan.FromSeconds(4),_=>Next());
+        UI.Say(text,queue:true);
+    }
+    public void Dispose()
+    {
+        closed=true;
+        patience?.Invalidate();patience=null;
+        NSNotificationCenter.DefaultCenter.RemoveObserver(finished);
+        finished.Dispose();
     }
 }
 
