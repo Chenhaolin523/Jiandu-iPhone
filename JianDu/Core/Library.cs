@@ -237,24 +237,28 @@ public sealed class Library : IDisposable
     {
         using var cmd=Command("""
             INSERT OR REPLACE INTO chapter_text(id,idx,url,body)
-            SELECT @p0,@p1,@p2,@p3 WHERE EXISTS(SELECT 1 FROM books WHERE id=@p0)
+            SELECT @p0,@p1,@p2,@p3 WHERE EXISTS(SELECT 1 FROM books WHERE id=@p0 AND @p1>=0 AND @p1<count)
             """,id,index,chapter.Url,Encode(chapter));
         lock(writing) return cmd.ExecuteNonQuery()==1;
     }
     public HashSet<int> Downloaded(Book book)=>Rows("SELECT idx,url FROM chapter_text WHERE id=@p0",r=>(Index:r.GetInt32(0),Url:r.GetString(1)),book.Id)
         .Where(x=>x.Index>=0 && x.Index<book.Chapters.Length && book.Chapters[x.Index].Url==x.Url).Select(x=>x.Index).ToHashSet();
     // Saves a longer table of contents, unless the book left the shelf while it was being fetched.
-    public bool SaveUpdate(Book book,int added)
+    public int? SaveUpdate(Book book,bool markNew)
     {
-        var ready=Prepare(book);
-        bool kept=false;
+        int? added=null;
         Atomic(()=>{
+            // A manual and a shelf-wide refresh can finish in either order. Recheck the
+            // current index under the write lock, including the URL of every existing chapter.
             if(ShelfPosition(book.Id)==null) return;
-            SaveCore(ready);
-            if(added>0) Run("UPDATE books SET fresh=fresh+@p1 WHERE id=@p0",book.Id,added);
-            kept=true;
+            var current=Open(book.Id,false);
+            var merged=Offline.Merge(current,book);
+            added=merged.Chapters.Length-current.Chapters.Length;
+            if(added==0) return;
+            SaveCore(Prepare(merged));
+            if(markNew) Run("UPDATE books SET fresh=fresh+@p1 WHERE id=@p0",book.Id,added.Value);
         });
-        return kept;
+        return added;
     }
     public string[]? ReadChapter(string id,int index,string url)=>Rows(
         "SELECT body FROM chapter_text WHERE id=@p0 AND idx=@p1 AND url=@p2",
@@ -374,7 +378,7 @@ public sealed class Library : IDisposable
         r=>new JumpRecord(r.GetInt64(0),(JumpKind)r.GetInt32(1),r.GetInt32(2),r.GetInt32(3),r.GetInt32(4),r.GetString(5),r.GetInt64(6)),id);
     public void AddJump(string id,JumpKind kind,Cursor place,string text) => Atomic(()=>{
         var known=Jumps(id);
-        bool Same(JumpRecord x)=>x.Chapter==place.Chapter && x.Row==place.Row;
+        bool Same(JumpRecord x)=>x.Chapter==place.Chapter && x.Row==place.Row && x.Offset==place.Offset;
         if(kind==JumpKind.Left) {
             // Closing the book again and again keeps one record, not twenty.
             if(known.Count>0 && known[0].Kind==JumpKind.Left) {

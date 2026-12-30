@@ -28,7 +28,7 @@ final class AuditTests: XCTestCase {
 
     func testReader() throws {
         app.tabBars.buttons["书架"].tap()
-        let book = app.cells.matching(NSPredicate(format: "label == %@", "岛上来信")).firstMatch
+        let book = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "岛上来信")).firstMatch
         XCTAssertTrue(book.waitForExistence(timeout: 10))
         book.tap()
         XCTAssertTrue(app.buttons["reader.speech"].waitForExistence(timeout: 10))

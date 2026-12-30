@@ -101,13 +101,17 @@ for preferred,size,mode in [
                 (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 5:
             raise RuntimeError("Duplicate screen captures")
-        # Only the standard text size shows covers, so these are extra.
-        for page in ["shelf-covers","detail"]:
+        for page in ["shelf-covers","detail","download","bubble"]:
             if (folder/(page+".png")).exists(): (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         report=name+"\n"+(folder/"done.txt").read_text()
         print(report,flush=True)
         (out/(mode+".txt")).write_text(report)
     except Exception as exc:
+        # Preserve any completed visual checks if a later step failed.
+        if "folder" in locals():
+            for page in ["shelf-covers","detail","download","bubble"]:
+                shot=folder/(page+".png")
+                if shot.exists(): (out/f"{mode}-{page}.png").write_bytes(shot.read_bytes())
         print("FAILED",name,exc,flush=True)
         failed.append(name)
         (out/(mode+"-error.txt")).write_text(str(exc))

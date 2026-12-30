@@ -69,15 +69,26 @@ sealed class DownloadCenter
         observers=[UIApplication.Notifications.ObserveDidEnterBackground((_,_)=>{
             if(running==null || background!=UIApplication.BackgroundTaskInvalid) return;
             background=UIApplication.SharedApplication.BeginBackgroundTask(()=>{
-                suspended=true;
-                running?.Task.Cancel();
                 EndBackground();
+                CheckBackgroundWindow();
             });
+            if(background==UIApplication.BackgroundTaskInvalid) CheckBackgroundWindow();
         }),UIApplication.Notifications.ObserveWillEnterForeground((_,_)=>{
             EndBackground();
             suspended=false;
             Next();
         })];
+        AudioPlayer.Shared.StateChanged+=CheckBackgroundWindow;
+    }
+    void CheckBackgroundWindow()
+    {
+        if(UIApplication.SharedApplication.ApplicationState!=UIApplicationState.Background ||
+            background!=UIApplication.BackgroundTaskInvalid) return;
+        // Once the extra time is gone, run only during actual playback. Never keep audio alive for a download.
+        bool wasSuspended=suspended;
+        suspended=!AudioPlayer.Shared.IsPlaying;
+        if(suspended) running?.Task.Cancel();
+        else if(wasSuspended) Next();
     }
     void EndBackground()
     {
@@ -87,7 +98,7 @@ sealed class DownloadCenter
         UIApplication.SharedApplication.EndBackgroundTask(task);
     }
 
-    // The whole book, or the chapter being read and the fifty after it.
+    // The whole book, or a range of fifty including the current chapter.
     public async void Start(string id,int? from=null)
     {
         try {
@@ -96,6 +107,7 @@ sealed class DownloadCenter
                 var open=db.Open(id,false);
                 return (open,Offline.Missing(open,db.Downloaded(open),from));
             });
+            if(Db.ShelfPosition(id)==null) { UI.Report("此书已从书架移除");return; }
             if(missing.Length==0) { UI.Report(from==null?"全书已下载":$"后面 {Offline.Ahead} 章已下载");return; }
             if(Db.FindSource(book.Source)==null) throw new InvalidDataException("请先恢复这本书对应的书源。");
             var job=For(id);
@@ -103,12 +115,24 @@ sealed class DownloadCenter
             job.Add(book,missing);
             Next();
             // Another book may be downloading. One that stopped with an error does not hold up this one.
-            if(Current==job) { DownloadSheet.Show();UI.Say($"开始下载《{book.Title}》，共 {job.Left.Count} 章",queue:true); }
+            if(Current==job) { DownloadSheet.Show(job);UI.Say($"开始下载《{book.Title}》，共 {job.Left.Count} 章",queue:true); }
             else UI.Report($"《{book.Title}》已加入下载队列");
             Changed?.Invoke();
             JobsChanged?.Invoke();
         } catch(Exception ex) { UI.Top()?.Notice("无法下载",ex.Message); }
     }
+#if READBOX_PREVIEW
+    // Exercise the real progress sheet and floating button without contacting a book source.
+    internal DownloadJob PreviewJob(Book book)
+    {
+        var job=new DownloadJob(book);
+        job.Add(book,[0,1]);
+        job.Finish(0,true);
+        jobs.Add(job);
+        Changed?.Invoke();
+        return job;
+    }
+#endif
     public void Continue(DownloadJob job)
     {
         job.Problem=null;
@@ -119,6 +143,7 @@ sealed class DownloadCenter
     {
         if(!jobs.Remove(job)) return;
         if(running is {} now && now.Job==job) now.Task.Cancel();
+        DownloadSheet.Close(job);
         if(!quiet) UI.Report("已取消下载，下载好的章节会保留");
         Changed?.Invoke();
         JobsChanged?.Invoke();
@@ -129,6 +154,8 @@ sealed class DownloadCenter
 
     async void Next()
     {
+        if(UIApplication.SharedApplication.ApplicationState==UIApplicationState.Background &&
+            background==UIApplication.BackgroundTaskInvalid && !AudioPlayer.Shared.IsPlaying) suspended=true;
         if(running!=null || suspended || jobs.Find(x=>x.Problem==null) is not {} job) {
             if(running==null) EndBackground();
             return;
@@ -145,7 +172,9 @@ sealed class DownloadCenter
             using var store=new Library(DatabasePath,prepared:true);
             var report=await Offline.Download(()=>job.Left.Count==0?null:job.Left.Min,(index,ct)=>Task.Run(async()=>{
                 var chapter=await Web.Load(source,job.Book.Chapters[index],ct,pace.Wait).ConfigureAwait(false);
-                store.SaveDownloaded(job.Book.Id,index,chapter);
+                ct.ThrowIfCancellationRequested();
+                if(!store.SaveDownloaded(job.Book.Id,index,chapter))
+                    throw new InvalidOperationException("书籍已移除，或目录已更改。");
             },ct),(index,ok)=>{
                 job.Finish(index,ok);
                 Changed?.Invoke();
@@ -164,7 +193,7 @@ sealed class DownloadCenter
                 UI.Report($"《{job.Book.Title}》下载完成"+(job.Skipped==0?"":$"，{job.Skipped} 章未能读取"));
             } else if(problem!=null) {
                 job.Problem=problem;
-                UI.Say($"《{job.Book.Title}》下载已停止，{problem}",queue:true);
+                UI.Report($"《{job.Book.Title}》下载已停止，{problem}",queue:true);
             }
             if(finished || problem!=null) JobsChanged?.Invoke();
         }
@@ -195,16 +224,17 @@ sealed class DownloadSheet : UIViewController
         cancel=UI.Pill("取消下载",null,false,Cancel);
         ModalPresentationStyle=UIModalPresentationStyle.PageSheet;
         if(SheetPresentationController is {} sheet) {
-            sheet.Detents=UI.Large
-                ? [UISheetPresentationControllerDetent.CreateLargeDetent()]
-                : [UISheetPresentationControllerDetent.CreateMediumDetent(),UISheetPresentationControllerDetent.CreateLargeDetent()];
+            // Allow room for the title, status, and visible buttons. Extra-large text can still scroll.
+            sheet.Detents=[UISheetPresentationControllerDetent.CreateLargeDetent()];
             sheet.PrefersGrabberVisible=true;
             sheet.PreferredCornerRadius=20;
         }
     }
-    public static void Show()
+    public static void Show()=>Show(DownloadCenter.Shared.Current);
+    public static void Show(DownloadJob? job)
     {
-        if(Visible || DownloadCenter.Shared.Current is not {} job || UI.Top() is not {} owner) return;
+        if(Visible || job==null || DownloadCenter.Shared.For(job.Book.Id)!=job ||
+           UI.Top() is not {} owner || owner is UIAlertController) return;
         open=new DownloadSheet(job);
         owner.PresentViewController(open,UI.Animate,null);
     }
@@ -249,7 +279,8 @@ sealed class DownloadSheet : UIViewController
         scroll.AddSubview(stack);
         var buttons=Look.Stack(UILayoutConstraintAxis.Vertical,10,UIStackViewAlignment.Fill,resume,hide,cancel);
         View.AddSubview(scroll);
-        View.AddSubview(buttons);
+        stack.AddArrangedSubview(buttons);
+        stack.SetCustomSpacing(20,note);
         Look.Size(cover,84);
         var safe=View.SafeAreaLayoutGuide;
         var content=scroll.ContentLayoutGuide;
@@ -257,16 +288,14 @@ sealed class DownloadSheet : UIViewController
             scroll.TopAnchor.ConstraintEqualTo(safe.TopAnchor,20),
             scroll.LeadingAnchor.ConstraintEqualTo(safe.LeadingAnchor,24),
             scroll.TrailingAnchor.ConstraintEqualTo(safe.TrailingAnchor,-24),
-            scroll.BottomAnchor.ConstraintEqualTo(buttons.TopAnchor,-12),
+            scroll.BottomAnchor.ConstraintEqualTo(safe.BottomAnchor,-12),
             stack.WidthAnchor.ConstraintEqualTo(scroll.FrameLayoutGuide.WidthAnchor),
             stack.LeadingAnchor.ConstraintEqualTo(content.LeadingAnchor),
             stack.TrailingAnchor.ConstraintEqualTo(content.TrailingAnchor),
             stack.TopAnchor.ConstraintEqualTo(content.TopAnchor,8),
             stack.BottomAnchor.ConstraintEqualTo(content.BottomAnchor,-8),
             bar.WidthAnchor.ConstraintEqualTo(stack.WidthAnchor),
-            buttons.LeadingAnchor.ConstraintEqualTo(scroll.LeadingAnchor),
-            buttons.TrailingAnchor.ConstraintEqualTo(scroll.TrailingAnchor),
-            buttons.BottomAnchor.ConstraintEqualTo(safe.BottomAnchor,-12)
+            buttons.WidthAnchor.ConstraintEqualTo(stack.WidthAnchor)
         ]);
         Render();
     }
@@ -286,6 +315,7 @@ sealed class DownloadSheet : UIViewController
         if(UI.Window?.RootViewController is not RootTabController tabs) return;
         tabs.RefreshDownloads();
         tabs.ShowBubble(focus:DownloadCenter.Shared.Current!=null);
+        BeginInvokeOnMainThread(SleepReturn.Ask);
     }
     void Render()
     {
@@ -410,6 +440,12 @@ static class UpdateCheck
     static CancellationTokenSource? running;
     static int done,total;
     public static bool Running=>running!=null;
+    public static event Action<Book>? CatalogChanged;
+    public static void Updated(Book fresh)
+    {
+        AudioPlayer.Shared.Extend(fresh);
+        CatalogChanged?.Invoke(fresh);
+    }
     public static string Status=>$"已完成 {done} 本，共 {total} 本";
     public static void Cancel()=>running?.Cancel();
     // From the + menu or by pulling the shelf down. The progress row takes over from the pulled spinner, so the check
@@ -441,9 +477,10 @@ static class UpdateCheck
                 using var db=new Library(path,prepared:true);
                 var known=db.Open(entry.Id,false);
                 var fresh=Offline.Merge(known,await Web.Details(new Result(source,known.Title,known.Author,known.Url,known.Intro),limit.Token,pace.Wait).ConfigureAwait(false));
-                int added=fresh.Chapters.Length-known.Chapters.Length;
-                if(added==0 || !db.SaveUpdate(fresh,added)) return 0;
-                shelf.BeginInvokeOnMainThread(()=>AudioPlayer.Shared.Extend(fresh));
+                limit.Token.ThrowIfCancellationRequested();
+                int added=db.SaveUpdate(fresh,markNew:true)??0;
+                if(added==0) return 0;
+                shelf.BeginInvokeOnMainThread(()=>Updated(fresh));
                 return added;
             },count=>shelf.BeginInvokeOnMainThread(()=>{
                 if(running!=task) return;

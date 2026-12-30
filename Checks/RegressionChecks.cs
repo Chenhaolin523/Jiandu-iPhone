@@ -624,6 +624,10 @@ static class RegressionChecks
         using var db=new Library(":memory:");
         var book=new Book("j","跳转","",Enumerable.Range(1,40).Select(i=>new Chapter($"第{i}章",["甲句。乙句。","丙句。"])).ToArray());
         db.Save(book);
+        db.AddJump("j",JumpKind.Search,new(0,0),"甲句。");
+        db.AddJump("j",JumpKind.Search,new(0,0,3),"乙句。");
+        check(db.Jumps("j").Select(j=>j.Offset).SequenceEqual([3,0]),"同段不同句的搜索跳转都可以返回");
+        db.ClearJumps("j");
         db.AddJump("j",JumpKind.Left,new(0,1),"丙句。");
         db.AddJump("j",JumpKind.Left,new(1,1),"丙句。");
         check(db.Jumps("j").Single() is {Chapter:1,Kind:JumpKind.Left},"连续退出只保留最近一次上次阅读到");
@@ -656,8 +660,10 @@ static class RegressionChecks
         db.SaveChapter("d",30,index[30] with {Paragraphs=["正文"],Url="https://ok.invalid/old"});
         var saved=db.Downloaded(book);
         check(saved.SetEquals([0,11]) && Offline.Missing(book,saved).Length==118,"全书下载跳过已下载章节，网址变化的章节重新下载");
-        check(Offline.Missing(book,saved,10) is {Length:50} ahead && ahead[0]==10 && ahead[^1]==60 && Offline.Missing(book,saved,119).SequenceEqual([119]),
+        check(Offline.Missing(book,saved,10) is {Length:49} ahead && ahead[0]==10 && ahead[^1]==59 && Offline.Missing(book,saved,119).SequenceEqual([119]),
             "下载后面 50 章从正在读的章节开始，不越过末章");
+        check(Offline.Missing(book,[],10).SequenceEqual(Enumerable.Range(10,50)) && Offline.Missing(book,[],120).Length==0,
+            "含当前章的下载范围正好为 50 章，不因缓存而扩大");
         var waits=new List<double>();
         Task Delay(TimeSpan time,CancellationToken ct) { ct.ThrowIfCancellationRequested();waits.Add(time.TotalSeconds);return Task.CompletedTask; }
         async Task<(DownloadReport Report,int[] Tried)> Run(int count,Func<int,int,Exception?> fail,CancellationToken ct=default) {
@@ -679,7 +685,7 @@ static class RegressionChecks
         check(gone.Report==new DownloadReport(7,1,null) && waits.Count==0,"单章不存在时跳过，不重复请求");
         var forbidden=new HttpRequestException("pay",null,HttpStatusCode.Forbidden);
         var paid=await Run(6,(i,_)=>i==2?forbidden:null);
-        check(paid.Report==new DownloadReport(5,1,null) && paid.Tried.Count(i=>i==2)==2,"单个付费章节重试一次后跳过，不卡住整本下载");
+        check(paid.Report==new DownloadReport(5,1,null) && paid.Tried.Count(i=>i==2)==1 && waits.Count==0,"单个被拒绝章节直接跳过，不重复访问");
         var blocked=await Run(20,(_,_)=>forbidden);
         check(blocked.Report is {Skipped:5,Stopped:{} why} && why.Contains("限制"),"连续多章被拒绝时按限流处理并停止");
         var broken=await Run(20,(_,_)=>new InvalidDataException("规则"));
@@ -705,6 +711,7 @@ static class RegressionChecks
             check(loaded.Paragraphs.Length==3 && pages==3 && turns==3,"一章分多页时，每页都单独限速");
         }
         check(db.SaveDownloaded("d",5,index[5] with {Paragraphs=["正文"]}) && db.Downloaded(book).Contains(5),"下载的章节写入书架");
+        check(!db.SaveDownloaded("d",120,index[0] with {Paragraphs=["越界"]}),"已变化的目录不能写入越界章节");
         db.Delete("d");
         check(!db.SaveDownloaded("d",6,index[6] with {Paragraphs=["正文"]}) && db.Downloaded(book).Count==0,"书籍移除后，下载中的章节不再写入");
     }
@@ -719,8 +726,24 @@ static class RegressionChecks
         var before=db.ShelfPosition("a");
         var merged=Offline.Merge(db.Open("a"),Make("a",6));
         check(merged.Chapters.Length==6 && merged.Chapters[1].Paragraphs.Length==1,"合并新目录时保留已下载正文");
-        check(db.SaveUpdate(merged,3) && db.SaveUpdate(Offline.Merge(db.Open("a",false),Make("a",8)),2) &&
+        check(db.SaveUpdate(merged,true)==3 && db.SaveUpdate(Offline.Merge(db.Open("a",false),Make("a",8)),true)==2 &&
             db.FindEntry("a") is {Count:8,Fresh:5} && db.ShelfPosition("a")==before && db.Cover("a")!=null,"多次更新累计新增章节数，进度和封面不变");
+        db.SaveDownloaded("a",7,Index(8)[7] with {Paragraphs=["最新正文"]});
+        db.SaveUpdate(Make("a",8),true);
+        check(db.FindEntry("a")?.Fresh==5,"同一批更新重复返回，不会重复累计新增数");
+        bool rejected=false;
+        try { db.SaveUpdate(Make("a",6),false); } catch(InvalidDataException) { rejected=true; }
+        check(rejected && db.FindEntry("a") is {Count:8,Fresh:5} && db.ReadChapter("a",7,Index(8)[7].Url)?.Single()=="最新正文",
+            "较慢返回的旧目录不能截断已更新目录和已下载正文");
+        var secondCopy=Make("a",9,"https://other.invalid");
+        bool differentSource=false;
+        try { db.SaveUpdate(secondCopy,true); } catch(InvalidDataException) { differentSource=true; }
+        check(differentSource && db.FindEntry("a")?.Count==8,"同链接其他来源的目录不能替换原书");
+        var playing=db.Open("a");
+        var longer=Offline.Extended(playing,Make("a",9));
+        check(longer.Chapters.Length==9 && longer.Chapters[7].Paragraphs.Single()=="最新正文" &&
+            ReferenceEquals(Offline.Extended(longer,playing),longer) && ReferenceEquals(Offline.Extended(playing,secondCopy),playing),
+            "播放中的书可追加新章节，已读正文和较长的目录不丢失");
         db.MarkOpened("a");
         check(db.FindEntry("a")?.Fresh==0,"打开书籍后清除新增标记");
         foreach(var bad in new[]{Make("a",2),Make("a",9) with {Chapters=Index(9).Reverse().ToArray()}}) {
@@ -731,7 +754,7 @@ static class RegressionChecks
         db.Save(Make("b",3));
         db.Save(Make("c",3,"https://other.invalid"));
         var gone=Make("gone",3);
-        check(!db.SaveUpdate(gone,1) && db.FindEntry("gone")==null,"检查期间移除的书不会重新出现");
+        check(db.SaveUpdate(gone,true)==null && db.FindEntry("gone")==null,"检查期间移除的书不会重新出现");
         var steps=new List<int>();
         int parallel=0,peak=0;
         var results=await Offline.CheckUpdates(db.Shelf(),async (e,pace,ct)=>{

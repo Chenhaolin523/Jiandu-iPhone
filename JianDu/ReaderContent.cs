@@ -70,8 +70,10 @@ partial class Reader
         await Task.Yield();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
-        await Screens.EnsureChapter(book,c,timeout.Token);
+        var loadingBook=book;
+        await Screens.EnsureChapter(loadingBook,c,timeout.Token);
         token.ThrowIfCancellationRequested();
+        if(!ReferenceEquals(book,loadingBook)) book.Chapters[c]=loadingBook.Chapters[c];
         failed.Remove(c);
         if(ready.Add(c)) ReloadPreservingViewport(c);
     }

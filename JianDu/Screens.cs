@@ -111,6 +111,7 @@ static class Screens
     internal static void RemoveBook(string id)
     {
         if(AudioPlayer.Shared.IsBook(id)) AudioPlayer.Shared.Stop(clearBook:true);
+        if(SleepReturn.For(id)) SleepReturn.Clear();
         DownloadCenter.Shared.Forget(id);
         Db.Delete(id);
         BookArt.Forget(id);
@@ -142,7 +143,8 @@ static class Screens
         if(e.Group!="") extra.Add(("分组",e.Group));
         if(time!="") extra.Add(("阅读时长",time));
         return new(e.Title,Joined(" · ",e.Author,Progress(e," · "),e.Group,time==""?"":"已读 "+time),open) {
-            Spoken=Joined("，",news,e.Author,Progress(e,"，")),Badge=news,Author=e.Author,Short=unread?"未读":$"{Percent(e)}%",
+            Label=Joined("，",news,e.Title),Spoken=Joined("，",e.Author,Progress(e,"，")),Badge=news,
+            Author=e.Author,Short=unread?"未读":$"{Percent(e)}%",
             Extra=extra.ToArray(),Options=options,CoverKey=e.Id,CoverData=()=>Db.Cover(e.Id)
         };
     }
@@ -156,7 +158,7 @@ static class Screens
         };
         if(e.Source!="") {
             options.Add(new("下载全书",()=>DownloadCenter.Shared.Start(e.Id),Symbol:"arrow.down.circle"));
-            options.Add(new($"下载后面 {Offline.Ahead} 章",()=>DownloadCenter.Shared.Start(e.Id,e.At.Chapter),Symbol:"arrow.down.to.line"));
+            options.Add(new($"下载后面 {Offline.Ahead} 章",()=>DownloadCenter.Shared.Start(e.Id,Db.ShelfPosition(e.Id)?.Chapter??e.At.Chapter),Symbol:"arrow.down.to.line"));
             options.Add(new("切换书源",()=>SearchBox(owner,e.Title,e),Symbol:"arrow.triangle.2.circlepath"));
         }
         options.Add(new("从书架移除",()=>ConfirmRemoveBook(owner,e.Id,e.Title,refresh),true,"trash"));
@@ -264,7 +266,8 @@ static class Screens
             p.Header("离线阅读");
             int saved=Db.Downloaded(b).Count;
             if(DownloadCenter.Shared.For(id) is {} job)
-                p.Add(job.Problem==null?"正在下载":"下载已停止",DownloadSheet.Show,job.Problem??job.Count,symbol:"arrow.down.circle");
+                p.Add(job.Problem!=null?"下载已停止":DownloadCenter.Shared.Active(job)?"正在下载":"等待下载",
+                    ()=>DownloadSheet.Show(job),job.Problem??job.Count,symbol:"arrow.down.circle");
             if(saved<b.Chapters.Length) {
                 p.Add("下载全书",()=>DownloadCenter.Shared.Start(id),$"已下载 {saved} 章，共 {b.Chapters.Length} 章",symbol:"arrow.down.circle");
                 p.Add($"下载后面 {Offline.Ahead} 章",()=>DownloadCenter.Shared.Start(id,(Db.ShelfPosition(id)??e.At).Chapter),"从正在读的章节开始",symbol:"arrow.down.to.line");
@@ -276,10 +279,10 @@ static class Screens
             p.Add("检查目录更新",()=>p.Work("正在更新目录",async ct=>{
                 var src=Db.FindSource(b.Source) ?? throw new InvalidDataException("请重新导入对应书源。");
                 var fresh=Offline.Merge(b,await Web.Details(new Result(src,b.Title,b.Author,b.Url,b.Intro),ct));
-                int added=fresh.Chapters.Length-b.Chapters.Length;
+                ct.ThrowIfCancellationRequested();
                 // The result is on screen right away, so the shelf needs no mark for it.
-                if(!await Storage(db=>db.SaveUpdate(fresh,0),ct)) throw new InvalidDataException("此书已从书架移除。");
-                AudioPlayer.Shared.Extend(fresh);
+                int added=await Storage(db=>db.SaveUpdate(fresh,markNew:false),ct) ?? throw new InvalidDataException("此书已从书架移除。");
+                UpdateCheck.Updated(fresh);
                 b=fresh;p.Refresh();UI.Report(added==0?"目录已是最新":$"新增 {added} 章");
             }),symbol:"arrow.clockwise");
             p.Add("切换书源",()=>SearchBox(p,b.Title,e,excludeSourceUrl:b.Source),"查找其他版本，原书仍会保留",symbol:"arrow.triangle.2.circlepath");
@@ -307,7 +310,7 @@ static class Screens
     // Both ends of a jump are kept, so that the reader can also go back to where it started.
     internal static void RecordJump(Book b,Cursor? from,Cursor to,JumpKind? kind)
     {
-        if(from is {} here && here.Chapter==to.Chapter && here.Row==to.Row) return;
+        if(from==to) return;
         string start=from is {} left?Quote(b,left):"",end=kind is null or JumpKind.Contents?"":Quote(b,to);
         Persist(db=>{
             if(from is {} origin) db.AddJump(b.Id,JumpKind.Read,origin,start);
@@ -379,8 +382,8 @@ static class Screens
             currentChapter=Db.ShelfPosition(b.Id)?.Chapter??-1;
         string filter="";
         // For an online book it matters which chapters can be read without a connection.
-        HashSet<int> saved=b.Source==""?[]:Db.Downloaded(b);
         var page=new Page("目录",p=>{
+            HashSet<int> saved=b.Source==""?[]:Db.Downloaded(b);
             bool searchable=b.Chapters.Length>20;
             if(searchable) p.Add("搜索目录",()=>p.Input("搜索目录","按章节名称筛选，清空即可显示全部",filter,text=>{
                 filter=text;
@@ -399,7 +402,7 @@ static class Screens
                 });
             }
             if(!any) p.Empty("magnifyingglass","没有匹配的章节","可以换一个更短的关键词。");
-        },plain:true);
+        },plain:true) {ShowsDownloads=b.Source!=""};
         bool Shown(string title)=>filter=="" || title.Contains(filter,StringComparison.OrdinalIgnoreCase);
         if(currentChapter>=0 && currentChapter<b.Chapters.Length) page.FocusRowOnOpen(currentChapter,b.Chapters.Length>20?1:0);
         return page;

@@ -43,7 +43,9 @@ static class UI
         var button=new UIButton(UIButtonType.System) {TranslatesAutoresizingMaskIntoConstraints=false};
         SetPill(button,title,symbol,primary);
         button.TouchUpInside+=(_,_)=>run();
-        button.HeightAnchor.ConstraintGreaterThanOrEqualTo(50).Active=true;
+        var minimum=button.HeightAnchor.ConstraintGreaterThanOrEqualTo(50);
+        minimum.Priority=999; // Hidden stack buttons need a zero height.
+        minimum.Active=true;
         return button;
     }
     public static void SetPill(UIButton button,string title,string? symbol,bool primary)
@@ -57,6 +59,7 @@ static class UI
         if(primary) look.BaseBackgroundColor=Accent;
         look.BaseForegroundColor=primary?UIColor.SystemBackground:UIColor.Label;
         button.Configuration=look;
+        button.AccessibilityLabel=title;
     }
     // The controller that can present something right now.
     public static UIViewController? Top()
@@ -538,7 +541,7 @@ class Page : UITableViewController
     {
         var rows=sections.SelectMany((section,s)=>section.Items.Select((row,r)=>(Row:row,At:(Section:s,Row:r)))).Where(x=>x.Row.Holds(name))
             .OrderByDescending(x=>(x.Row.Look==RowLook.Continue)==card)
-            .ThenByDescending(x=>detail!=null && (x.Row.Detail==detail || x.Row.Books?.Any(b=>b.Name==name && b.Detail==detail)==true));
+            .ThenByDescending(x=>detail!=null && (x.Row.Detail==detail || x.Row.Books?.Any(b=>b.FocusKey==name && b.Detail==detail)==true));
         foreach(var (_,at) in rows) return at;
         return null;
     }
@@ -560,12 +563,12 @@ class Page : UITableViewController
         if(UIAccessibility.IsVoiceOverRunning && ViewIfLoaded?.Window!=null) foreach(var cell in TableView.VisibleCells) {
             if(cell is CoverGridCell grid) name??=grid.FocusedName;
             else if(cell.AccessibilityElementIsFocused()) {
-                name??=(cell as ListCell)?.RowName??cell.AccessibilityLabel;
+                name??=(cell as ListCell)?.FocusKey??(cell as ContinueCell)?.FocusKey??cell.AccessibilityLabel;
                 card=cell is ContinueCell;
             }
         }
         Refresh();
-        if(name==null || Find(name,null,card) is not {} found) return;
+        if(name==null || ViewIfLoaded?.Window==null || UI.Top()!=TabBarController || Find(name,null,card) is not {} found) return;
         TableView.LayoutIfNeeded();
         var now=TableView.CellAt(NSIndexPath.FromRowSection(found.Row,found.Section));
         UIView? target=now is CoverGridCell line?line.Tile(name):now;
@@ -669,7 +672,7 @@ class Page : UITableViewController
             string reuse="grid"+Columns;
             var grid=table.DequeueReusableCell(reuse) as CoverGridCell ?? new CoverGridCell(Columns,reuse);
             grid.Show(books,TableWidth,identifier,book=>{
-                returnTarget=(book.Name,book.Detail,path.Section,path.Row,false);
+                returnTarget=(book.FocusKey,book.Detail,path.Section,path.Row,false);
                 try { book.Run?.Invoke(); } catch(Exception ex) { this.Notice("操作未完成",ex.Message); }
             },Execute);
             return grid;
@@ -719,7 +722,7 @@ class Page : UITableViewController
     {
         table.DeselectRow(path,false);
         if (RowAt(path) is not {Run:{} run} item) return;
-        returnTarget=(item.Name,item.Detail,path.Section,path.Row,item.Look==RowLook.Continue);
+        returnTarget=(item.FocusKey,item.Detail,path.Section,path.Row,item.Look==RowLook.Continue);
         try { run(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
     public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false,int timeoutSeconds=90,bool keepRunning=false)

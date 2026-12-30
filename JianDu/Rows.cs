@@ -26,7 +26,9 @@ sealed record ListRow(string Name,string? Detail=null,Action? Run=null)
     public UIColor? Paper {get;init;}
     // A small state symbol at the end of the row. Say it in Extra as well.
     public string? Mark {get;init;}
-    public bool Holds(string name)=>Books==null?Name==name:Books.Any(x=>x.Name==name);
+    // A title is not unique: two editions or sources can have different progress.
+    public string FocusKey=>CoverKey??Name;
+    public bool Holds(string key)=>Books==null?FocusKey==key:Books.Any(x=>x.FocusKey==key);
     public Page.Option[]? Options {get;init;}
     public Page.MenuChoice? Menu {get;init;}
     public string? Symbol {get;init;}
@@ -148,7 +150,7 @@ sealed class ListCell(UITableViewCellStyle style,string reuse) : UITableViewCell
         SetDetail(value);
         adjusted?.Invoke(value);
     }
-    public string RowName=>row.Name;
+    public string FocusKey=>row.FocusKey;
     public void SetDetail(string value)
     {
         if(ContentConfiguration is UIListContentConfiguration content) {
@@ -239,7 +241,10 @@ sealed class SpokenProgress : IDisposable
     public SpokenProgress(Func<string?> latest)
     {
         this.latest=latest;
-        finished=NSNotificationCenter.DefaultCenter.AddObserver(UIView.AnnouncementDidFinishNotification,_=>Next());
+        finished=UIView.Notifications.ObserveAnnouncementDidFinish((_,args)=>{
+            // Other announcements (including the initial search prompt) must not release our queue.
+            if(talking && args.Announcement==last) Next();
+        });
     }
     void Next()
     {

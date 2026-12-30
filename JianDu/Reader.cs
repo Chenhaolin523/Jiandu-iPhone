@@ -6,7 +6,7 @@ using static State;
 
 partial class Reader : UITableViewController
 {
-    readonly Book book;
+    Book book;
     readonly UIBarButtonItem play;
     readonly List<NSObject> observers=[];
     readonly HashSet<(int Chapter,int Row)> marked=[];
@@ -60,17 +60,18 @@ partial class Reader : UITableViewController
         });
     }
 
-    public Reader(Book book,int chapter,int row) : base(UITableViewStyle.Grouped)
+    public Reader(Book book,int chapter,int row,int startAt=0) : base(UITableViewStyle.Grouped)
     {
         this.book=book;
         this.chapter=chapter;
         this.row=Math.Clamp(row,0,Lines.Length-1);
+        offset=Math.Clamp(startAt,0,Math.Max(0,Lines[this.row].Length-1));
         HidesBottomBarWhenPushed=true;
         SetupButtons();
         play=new(playButton);
         rewind=new(backButton);
         fastForward=new(forwardButton);
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(book,(p,c,r)=>Choose(p,new(c,r),JumpKind.Contents),chapter)));
+        NavigationItem.RightBarButtonItem=new UIBarButtonItem("目录",UIBarButtonItemStyle.Plain,(_,_)=>this.Push(Screens.Contents(this.book,(p,c,r)=>Choose(p,new(c,r),JumpKind.Contents),this.chapter)));
         NavigationItem.BackButtonTitle="正文";
         UIBarButtonItem Tool(string symbol,string label,Action run)=>new(UIImage.GetSystemImage(symbol)!,
             UIBarButtonItemStyle.Plain,(_,_)=>run()){AccessibilityLabel=label,Width=44};
@@ -121,6 +122,8 @@ partial class Reader : UITableViewController
     public override void ViewWillAppear(bool animated)
     {
         base.ViewWillAppear(animated);
+        if(book.Source!="" && Db.FindEntry(book.Id) is {} saved && saved.Count>book.Chapters.Length)
+            book=Offline.Extended(book,Db.Open(book.Id,false));
         if(lifetime.IsCancellationRequested) {lifetime.Dispose();lifetime=new();}
         NavigationController?.SetToolbarHidden(false,false);
         var palette=CurrentPalette;

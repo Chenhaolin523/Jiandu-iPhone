@@ -1,5 +1,6 @@
 using AVFoundation;
 using UIKit;
+using Foundation;
 using ReadBox;
 using static State;
 
@@ -11,6 +12,7 @@ partial class Reader
 
     bool AttachAudio()
     {
+        UpdateCheck.CatalogChanged+=OnCatalogChanged;
         AudioPlayer.Shared.StateChanged+=OnAudioStateChanged;
         AudioPlayer.Shared.PositionChanged+=OnAudioPositionChanged;
         AudioPlayer.Shared.SentenceChanged+=UpdateSpoken;
@@ -41,8 +43,19 @@ partial class Reader
         (chapter,row,offset)=position;
         return true;
     }
+    void OnCatalogChanged(Book update)
+    {
+        if(!active || update.Id!=book.Id) return;
+        var longer=Offline.Extended(book,update);
+        if(ReferenceEquals(longer,book)) return;
+        int count=book.Chapters.Length;
+        book=longer;
+        TableView.InsertSections(NSIndexSet.FromNSRange(new NSRange(count,book.Chapters.Length-count)),UITableViewRowAnimation.None);
+        SyncChapterButtons();
+    }
     void DetachAudio()
     {
+        UpdateCheck.CatalogChanged-=OnCatalogChanged;
         AudioPlayer.Shared.StateChanged-=OnAudioStateChanged;
         AudioPlayer.Shared.PositionChanged-=OnAudioPositionChanged;
         AudioPlayer.Shared.SentenceChanged-=UpdateSpoken;

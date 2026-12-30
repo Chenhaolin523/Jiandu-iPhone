@@ -45,7 +45,7 @@ static class SleepReturn
     public static void Go()
     {
         if(Pending is not {} place || UI.Window?.RootViewController is not RootTabController tabs) return;
-        Clear();
+        // A missing chapter or interrupted load should not consume the only way back.
         tabs.OpenPlace(place.Id,place.At);
     }
 }

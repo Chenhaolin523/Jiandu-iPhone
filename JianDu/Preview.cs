@@ -91,6 +91,19 @@ static class Preview
             var tabs=(UITabBarController)window.RootViewController!;
             var nav=(UINavigationController)tabs.SelectedViewController!;
             var report=new List<string>();
+            static IEnumerable<UIView> Descendants(UIView view) {
+                foreach(var child in view.Subviews) {
+                    if(child.Hidden) continue;
+                    yield return child;
+                    foreach(var nested in Descendants(child)) yield return nested;
+                }
+            }
+            void Capture(string page) {
+                using var renderer=new UIGraphicsImageRenderer(window.Bounds.Size);
+                using var snapshot=renderer.CreateImage(_=>window.DrawViewHierarchy(window.Bounds,true));
+                using var data=snapshot.AsPNG() ?? throw new Exception("Missing PNG");
+                if(!data.Save(Foundation.NSUrl.FromFilename(Path.Combine(root,page+".png")),true)) throw new Exception("Cannot save snapshot");
+            }
             async Task Verify(string page) {
                 window.LayoutIfNeeded();
                 await Task.Delay(650);
@@ -102,7 +115,7 @@ static class Preview
                     bool ok=cell is CoverGridCell grid
                         ? grid.Tiles is {Length:>0} tiles && tiles.All(t=>!string.IsNullOrWhiteSpace(t.AccessibilityLabel) && t.Bounds.Width>=44)
                         : cell is BookTopCell || cell is MenuCell
-                        ? cell.ContentView.Subviews.OfType<UIButton>().Any(b=>b.IsAccessibilityElement && !string.IsNullOrWhiteSpace(b.AccessibilityLabel))
+                        ? Descendants(cell.ContentView).OfType<UIButton>().Any(b=>b.IsAccessibilityElement && !string.IsNullOrWhiteSpace(b.AccessibilityLabel) && b.Bounds.Height>=44)
                         : cell.IsAccessibilityElement && !string.IsNullOrWhiteSpace(cell.AccessibilityLabel);
                     if(!ok)
                         throw new Exception(page+" missing label");
@@ -110,10 +123,7 @@ static class Preview
                         throw new Exception(page+" invalid target "+cell.Bounds);
                 }
                 report.Add($"{page} screen={window.Bounds} safeArea={table.AdjustedContentInset} font={UI.BodyFont.PointSize} visible={visible.Length}");
-                using var renderer=new UIGraphicsImageRenderer(window.Bounds.Size);
-                using var snapshot=renderer.CreateImage(_=>window.DrawViewHierarchy(window.Bounds,true));
-                using var data=snapshot.AsPNG() ?? throw new Exception("Missing PNG");
-                if(!data.Save(Foundation.NSUrl.FromFilename(Path.Combine(root,page+".png")),true)) throw new Exception("Cannot save snapshot");
+                Capture(page);
                 Report(page,string.Join("\n",report));
                 await Task.Delay(350);
             }
@@ -133,18 +143,44 @@ static class Preview
                 rootPage.GetContextMenuConfiguration(list,bookPath,CoreGraphics.CGPoint.Empty)==null)
                 throw new Exception("Missing shelf actions");
             if(!UI.Large) {
+                var extras=new[]{"归途","春天里的一封长信","海风和灯塔","夜航手记"};
+                foreach(string name in extras) State.Db.Save(Book.Sample with {Id="layout-"+name,Title=name,Author="示例作者"});
+                State.Db.MarkOpened(sample.Id);
                 State.Prefs.SetInt(0,"shelfView");
                 rootPage.Refresh();
                 await Verify("shelf-covers");
                 if(list.VisibleCells.OfType<CoverGridCell>().SelectMany(x=>x.Tiles).FirstOrDefault() is not {} tile ||
                    tile.AccessibilityCustomActions?.Any(a=>a.Name=="从书架移除")!=true) throw new Exception("Missing cover actions");
-                nav.PushViewController(Screens.Detail(sample),false);
-                await Verify("detail");
-                nav.PopToRootViewController(false);
-                State.Prefs.SetInt(1,"shelfView");
-                rootPage.Refresh();
-                await Task.Delay(300);
+                foreach(string name in extras) State.Db.Delete("layout-"+name);
             }
+            nav.PushViewController(Screens.Detail(sample),false);
+            await Verify("detail");
+            nav.PopToRootViewController(false);
+            State.Prefs.SetInt(1,"shelfView");
+            rootPage.Refresh();
+            await Task.Delay(300);
+            var downloads=DownloadCenter.Shared;
+            var fixture=downloads.PreviewJob(sample);
+            DownloadSheet.Show();
+            await Task.Delay(1000);
+            if(UI.Top() is not DownloadSheet sheet || !sheet.IsViewLoaded) throw new Exception("Download sheet did not open");
+            var controls=Descendants(sheet.View!).ToArray();
+            if(!controls.OfType<UIProgressView>().Any(p=>p.AccessibilityValue=="50%") ||
+                !controls.OfType<UIButton>().Any(b=>b.AccessibilityIdentifier=="download.hide" && b.Bounds.Height>=44) ||
+                !controls.OfType<UIButton>().Any(b=>b.AccessibilityIdentifier=="download.cancel" && b.Bounds.Height>=44))
+                throw new Exception("Missing download progress or commands");
+            Capture("download");
+            sheet.AccessibilityPerformEscape();
+            for(int i=0;i<50 && (DownloadSheet.Visible || tabs.PresentedViewController!=null);i++) await Task.Delay(100);
+            await Task.Delay(500);
+            var bubble=tabs.View!.Subviews.OfType<DownloadBubble>().Single();
+            var tabFrame=tabs.TabBar.ConvertRectToView(tabs.TabBar.Bounds,tabs.View);
+            if(bubble.Hidden || bubble.AccessibilityValue!="50%" || bubble.AccessibilityCustomActions is not {Length:>=2} ||
+                bubble.Frame.Y+bubble.Frame.Height>tabFrame.Y+1)
+                throw new Exception($"Bad floating button placement or actions {bubble.Frame}, tab bar {tabFrame}");
+            Capture("bubble");
+            downloads.Cancel(fixture,quiet:true);
+            report.Add("Download progress, hide, floating controls and tab clearance OK");
             rootPage.RowSelected(list,bookPath);
             for(int i=0;i<60 && nav.TopViewController is not Reader;i++) await Task.Delay(100);
             if(nav.TopViewController is not Reader reader) throw new Exception("Shelf did not open reader");
@@ -337,7 +373,7 @@ partial class Reader
         if(player.SleepMinutes!=0) throw new Exception("Countdown survived the end of the session");
         State.Db.ClearJumps(book.Id);
         JumpTo(new(1,1),JumpKind.Search);
-        await Task.Delay(200);
+        for(int i=0;i<50 && (chapter!=1 || row!=1);i++) await Task.Delay(100);
         if(chapter!=1 || row!=1 || State.Db.Jumps(book.Id) is not [{Kind:JumpKind.Search,Chapter:1,Row:1},{Kind:JumpKind.Read,Chapter:0}])
             throw new Exception("Jump history does not hold both ends of a jump");
         player.SetSleep(AudioPlayer.ChapterEnd);

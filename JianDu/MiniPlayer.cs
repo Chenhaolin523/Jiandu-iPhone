@@ -394,7 +394,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
             var place=new Cursor(c,Math.Clamp(to.Row,0,book.Chapters[c].Paragraphs.Length-1),to.Offset);
             Screens.RecordJump(book,State.Db.ShelfPosition(id) is {} at?new Cursor(at.Chapter,at.Row):null,place,null);
             AudioPlayer.Shared.SelectLocation(book,place.Chapter,place.Row,place.Offset);
-            nav.PushViewController(new Reader(book,place.Chapter,place.Row),UI.Animate);
+            nav.PushViewController(new Reader(book,place.Chapter,place.Row,place.Offset),UI.Animate);
         } catch(Exception ex) {
             owner?.Notice("无法打开正文",ex is OperationCanceledException?"请求超时，请重试。":ex.Message);
         }

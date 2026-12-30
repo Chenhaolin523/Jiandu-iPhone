@@ -181,7 +181,15 @@ sealed class AudioPlayer
     }
 
     static void Dispatch(Action action)=>NSRunLoop.Main.BeginInvokeOnMainThread(action);
-    void NotifyState()=>StateChanged?.Invoke();
+    Book? pendingExtension;
+    void NotifyState()
+    {
+        if(loading==null && pendingExtension is {} longer) {
+            pendingExtension=null;
+            ApplyExtension(longer);
+        }
+        StateChanged?.Invoke();
+    }
     void NotifyPosition()
     {
         if(CurrentBook!=null) PositionChanged?.Invoke(CurrentBook,Chapter,Row,Offset);
@@ -383,7 +391,7 @@ sealed class AudioPlayer
         var began=sleepOrigin;
         var ended=new Cursor(Chapter,Row,Offset);
         Stop();
-        if(CurrentBook is {} book && began is {} start && start.Id==book.Id && (start.At.Chapter,start.At.Row)!=(ended.Chapter,ended.Row))
+        if(CurrentBook is {} book && began is {} start && start.Id==book.Id && Db.ShelfPosition(book.Id)!=null)
             SleepReturn.Offer(book,start.At,ended);
         else UI.Report("定时已结束");
     }
@@ -396,14 +404,20 @@ sealed class AudioPlayer
     // An update check found more chapters. Listening can then go on past the old end.
     public void Extend(Book longer)
     {
-        if(CurrentBook is not {} book || book.Id!=longer.Id || loading!=null || longer.Chapters.Length<=book.Chapters.Length) return;
-        var chapters=longer.Chapters.ToArray();
-        for(int i=0;i<book.Chapters.Length;i++) {
-            if(chapters[i].Url!=book.Chapters[i].Url) return;
-            chapters[i]=book.Chapters[i];
+        if(!IsBook(longer.Id)) return;
+        // Replacing the book during an awaited chapter load would invalidate its callback.
+        if(loading!=null) {
+            if(pendingExtension==null || pendingExtension.Chapters.Length<longer.Chapters.Length)
+                pendingExtension=longer;
+            return;
         }
-        CurrentBook=book with {Chapters=chapters};
+        ApplyExtension(longer);
         NotifyState();
+    }
+    void ApplyExtension(Book longer)
+    {
+        if(CurrentBook is not {} book || book.Id!=longer.Id || longer.Chapters.Length<=book.Chapters.Length) return;
+        CurrentBook=Offline.Extended(book,longer);
     }
     bool Expired()
     {
@@ -714,6 +728,7 @@ sealed class AudioPlayer
                 loading=null;
                 if(speaking && needsRestart && !paused && CurrentBook==book)
                     Speak(Row,first:false,announceChapter:moved && chapterChanged,startAt:Offset);
+                if(pendingExtension!=null) NotifyState();
             }
         }
     }

@@ -115,6 +115,13 @@ sealed class CoverTile : UIControl
         TouchUpInside+=(_,_)=>open?.Invoke();
         AddInteraction(new UIContextMenuInteraction(hold));
     }
+    [Export("accessibilityActivate")]
+    public bool ActivateCover()
+    {
+        if(open==null) return false;
+        open();
+        return true;
+    }
     // The menu button reaches past the edge so that its symbol can align with the cover.
     public override bool PointInside(CGPoint point,UIEvent? uievent)=>base.PointInside(point,uievent) || (!more.Hidden && more.Frame.Contains(point));
     public override bool Highlighted {
@@ -133,7 +140,7 @@ sealed class CoverTile : UIControl
         UserInteractionEnabled=row!=null;
         AccessibilityElementsHidden=row==null;
         IsAccessibilityElement=row!=null;
-        RowName=row?.Name??"";
+        RowName=row?.FocusKey??"";
         if(row==null) {
             open=null;hold.Make=null;AccessibilityCustomActions=null;MoreContent=[];
             return;
@@ -201,6 +208,7 @@ sealed class ContinueCell : UITableViewCell
     readonly UILabel title=UI.Label(UI.Bold(UIFont.PreferredTitle3),lines:3),author=UI.Label(UIFont.PreferredSubheadline,UI.DetailColor),
         status=UI.Label(UIFont.PreferredFootnote,UI.DetailColor);
     readonly UIProgressView bar=Look.Bar();
+    public string? FocusKey {get;private set;}
     public ContinueCell(string reuse) : base(UITableViewCellStyle.Default,reuse)
     {
         Look.Bare(this);
@@ -227,6 +235,7 @@ sealed class ContinueCell : UITableViewCell
     }
     public void Show(ListRow row,UITableView table,string identifier)
     {
+        FocusKey=row.FocusKey;
         cover.Hidden=UI.Large || table.Bounds.Width<340;
         if(!cover.Hidden) cover.Image=BookArt.Cover(row.CoverKey??row.Name,row.Name,row.CoverData,84,84*Look.CoverRatio,row.Author??"");
         title.Font=UI.Bold(UIFont.PreferredTitle3);

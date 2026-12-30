@@ -211,7 +211,8 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         // and the last one needs no count because the result follows.
         using var voice=new SpokenProgress(()=>{
             int count=Volatile.Read(ref finished);
-            return activeTask==task && searching && NavigationController?.TopViewController==this && count>0 && count<sources.Length
+            return activeTask==task && !ct.IsCancellationRequested && searching && ViewIfLoaded?.Window!=null &&
+                PresentedViewController==null && NavigationController?.TopViewController==this && count>0 && count<sources.Length
                 ? $"{count}，共 {sources.Length}" : null;
         });
 

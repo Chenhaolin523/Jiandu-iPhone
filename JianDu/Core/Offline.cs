@@ -34,7 +34,7 @@ public static class Offline
     // Chapters still to fetch, in reading order. Without a starting chapter that is the whole book.
     public static int[] Missing(Book book,HashSet<int> saved,int? from=null)
     {
-        int start=Math.Clamp(from??0,0,book.Chapters.Length),end=from==null?book.Chapters.Length:Math.Min(book.Chapters.Length,start+Ahead+1);
+        int start=Math.Clamp(from??0,0,book.Chapters.Length),end=from==null?book.Chapters.Length:Math.Min(book.Chapters.Length,start+Ahead);
         return Enumerable.Range(start,end-start).Where(i=>!saved.Contains(i)).ToArray();
     }
     // One chapter at a time. A refusal or a lost connection is retried after growing pauses, then the job stops
@@ -49,13 +49,13 @@ public static class Offline
                 ct.ThrowIfCancellationRequested();
                 try {
                     await fetch(index,ct);
+                    ct.ThrowIfCancellationRequested();
                     ok=true;
                     break;
-                } catch(Exception ex) when(!ct.IsCancellationRequested && ex is not SqliteException) {
-                    if(!Transient(ex)) break;
+                } catch(Exception ex) when(!ct.IsCancellationRequested && ex is not (SqliteException or InvalidOperationException)) {
                     refused=Refused(ex);
-                    // One forbidden chapter may simply need a payment. Several in a row are a block and end the job below.
-                    if(attempt==1 && ex is HttpRequestException {StatusCode:HttpStatusCode.Forbidden}) break;
+                    // Do not retry an explicit access refusal. A series of refusals still stops the queue.
+                    if(ex is HttpRequestException {StatusCode:HttpStatusCode.Forbidden} || !Transient(ex)) break;
                     if(attempt==Backoff.Length)
                         return new(saved,skipped,refused?Limited:"网络连接失败，请检查网络后继续。");
                 }
@@ -72,12 +72,23 @@ public static class Offline
     // Only chapters added at the end are safe. Anything else would move the reading position and bookmarks.
     public static Book Merge(Book known,Book fresh)
     {
+        if(known.Id!=fresh.Id || known.Source!=fresh.Source || known.Url!=fresh.Url)
+            throw new InvalidDataException("书籍来源已改变，已保留本地版本。");
         if(fresh.Chapters.Length<known.Chapters.Length || known.Chapters.Where((c,i)=>fresh.Chapters[i].Url!=c.Url).Any())
             throw new InvalidDataException("目录发生重排，已保留本地版本，避免进度错位。");
         var chapters=fresh.Chapters.ToArray();
         known.Chapters.CopyTo(chapters,0);
         return fresh with {Chapters=chapters};
     }
+    // A reader or player may still have in-memory paragraphs from before the update.
+    public static Book Extended(Book open,Book? longer)
+    {
+        if(longer==null || longer.Chapters.Length<=open.Chapters.Length || open.Id!=longer.Id ||
+            open.Source!=longer.Source || open.Url!=longer.Url ||
+            open.Chapters.Where((c,i)=>longer.Chapters[i].Url!=c.Url).Any()) return open;
+        return open with {Chapters=[..open.Chapters,..longer.Chapters.Skip(open.Chapters.Length)]};
+    }
+
     // Different sites are asked side by side, books from the same site one after another.
     public static async Task<UpdateResult[]> CheckUpdates(IReadOnlyList<Entry> books,Func<Entry,Pace,CancellationToken,Task<int>> check,
         Action<int>? finished,CancellationToken ct,Func<Pace>? pacing=null)
