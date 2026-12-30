@@ -1,10 +1,13 @@
 """Exercise the app with the built-in fixture in disposable iOS simulators."""
-import argparse, json, os, sqlite3, subprocess, time, plistlib
+import argparse, json, os, platform, sqlite3, subprocess, time, plistlib
 from pathlib import Path
+
+# Hosted Intel Macs start and draw simulators more slowly.
+slow=2.5 if platform.machine()=="x86_64" else 1
 
 def sim(*args, timeout=180):
     print("simctl",args[0],flush=True)
-    return subprocess.check_output(["xcrun","simctl",*args],text=True,timeout=timeout).strip()
+    return subprocess.check_output(["xcrun","simctl",*args],text=True,timeout=timeout*slow).strip()
 
 parser=argparse.ArgumentParser()
 parser.add_argument("device",nargs="?",choices=["compact","regular","wide"])
@@ -14,7 +17,8 @@ device=args.device
 
 out=Path("review")
 out.mkdir(exist_ok=True)
-app=next(Path("JianDu/bin/Release/net10.0-ios/iossimulator-arm64").glob("*.app"))
+rid=os.environ.get("SIMULATOR_RID","iossimulator-arm64")
+app=next(Path("JianDu/bin/Release/net10.0-ios",rid).glob("*.app"))
 bundle=plistlib.loads((app/"Info.plist").read_bytes())["CFBundleIdentifier"]
 runtimes=json.loads(sim("list","runtimes","-j"))["runtimes"]
 major=os.environ.get("XCODE_VERSION","").split(".")[0]
@@ -53,7 +57,7 @@ def startup(udid, folder, mode):
             error=folder/"startup-error.txt"
             if error.exists():
                 raise RuntimeError(error.read_text())
-            if time.monotonic()-start>150:
+            if time.monotonic()-start>150*slow:
                 raise TimeoutError(phase+" launch")
             time.sleep(.2)
         text=ready.read_text()
@@ -89,7 +93,7 @@ for preferred,size,mode in [
                     raise RuntimeError((folder/"startup-error.txt").read_text())
                 if (folder/"error.txt").exists():
                     raise RuntimeError((folder/"error.txt").read_text())
-                if time.time()-start>(140 if page in ("speech-start","speech-done") else 90):
+                if time.time()-start>(140 if page in ("speech-start","speech-done") else 90)*slow:
                     progress=folder/"speech-progress.txt"
                     raise TimeoutError(f"{page}: {progress.read_text() if progress.exists() else 'no speech progress'}")
                 time.sleep(.15)

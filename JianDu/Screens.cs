@@ -898,7 +898,7 @@ class Editor(Source? source) : UIViewController
             input.BottomAnchor.ConstraintEqualTo(View.KeyboardLayoutGuide.TopAnchor)]);
         // Cancel replaces the back button, because going back would drop unsaved text without a word.
         NavigationItem.LeftBarButtonItem=new UIBarButtonItem(UIBarButtonSystemItem.Cancel,(_,_)=>Leave());
-        NavigationItem.RightBarButtonItem=new UIBarButtonItem("保存",UIBarButtonItemStyle.Done,(_,_)=>{
+        NavigationItem.RightBarButtonItem=new UIBarButtonItem("保存",UI.DoneStyle,(_,_)=>{
             try {
                 var value=Source.Parse(input.Text??"").Single();
                 if(source!=null && source.Url!=value.Url) throw new InvalidDataException("编辑时请保留原书源网址。如需更换请新建。");

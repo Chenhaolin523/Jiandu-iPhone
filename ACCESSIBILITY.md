@@ -8,7 +8,7 @@
 
 GitHub Actions 中手动运行 iPhone layout review。测试专用编译选项 LayoutReview 启动示例数据，分别用小屏最大辅助字号、标准字号和大屏深色辅助字号检查可见表格行是否有标签、行高是否至少 44 点、宽度是否越界。表格检查不覆盖导航栏、弹窗或系统组件。截图用于人工复查。发布构建不包含预览入口。
 
-手动运行 Accessibility audit 会在模拟器中调用 Apple 的 `performAccessibilityAudit`，检查书架、发现、设置、阅读和阅读设置页的描述、文字裁切、对比度与点击区域。它不能代替旁白真机测试。
+模拟器检查默认在 GitHub 的 Intel Mac 上用 Xcode 26.6 和 iOS 26 运行；iOS 27 模拟器只能用 Apple 芯片，运行 iPhone layout review 时把 runtime 选为 27。勾选 audit 或单独运行 Accessibility audit，会在模拟器中调用 Apple 的 `performAccessibilityAudit`，检查书架、发现、设置、阅读和阅读设置页的描述、文字裁切、对比度与点击区域。它不能代替旁白真机测试。
 
 ## 先跑一遍核心流程
 

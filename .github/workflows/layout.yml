@@ -9,12 +9,16 @@ on:
         default: all
       runtime:
         type: choice
-        description: iOS simulator runtime
-        options: ['27', '26']
-        default: '27'
+        description: iOS version (26 on an Intel Mac, 27 needs Apple silicon)
+        options: ['26', '27']
+        default: '26'
       startup_only:
         type: boolean
         description: Test clean launch and upgrade of a Build 7 library
+        default: false
+      audit:
+        type: boolean
+        description: Also run Apple's accessibility audit
         default: false
 permissions:
   contents: read
@@ -24,12 +28,13 @@ jobs:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(inputs.device == 'all' && '["compact","regular","wide"]' || format('["{0}"]', inputs.device)) }}
-    runs-on: ${{ inputs.runtime == '26' && 'macos-26' || 'xcode-27' }}
+    runs-on: ${{ inputs.runtime == '26' && 'macos-26-intel' || 'xcode-27' }}
     env:
       XCODE_VERSION: ${{ inputs.runtime == '26' && '26.6' || '27.2' }}
       SDK_VERSION: ${{ inputs.runtime == '26' && '10.0.401' || '10.0.405' }}
       WORKLOAD_VERSION: ${{ inputs.runtime == '26' && '10.0.401' || '10.0.405.1' }}
-    timeout-minutes: 42
+      SIMULATOR_RID: ${{ inputs.runtime == '26' && 'iossimulator-x64' || 'iossimulator-arm64' }}
+    timeout-minutes: ${{ inputs.runtime == '26' && 90 || 42 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,7 +51,7 @@ jobs:
           xcrun simctl list runtimes
           printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$SDK_VERSION" > global.json
           dotnet workload install ios --version "$WORKLOAD_VERSION"
-          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-arm64 -c Release -p:LayoutReview=true
+          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r "$SIMULATOR_RID" -c Release -p:LayoutReview=true
       - name: Verify native layouts
         run: python3 Checks/layout.py ${{ matrix.device }} ${{ inputs.startup_only && '--startup-only' || '' }}
       - if: always()
@@ -55,3 +60,6 @@ jobs:
           name: iPhone-layouts-${{ matrix.device }}
           path: review/
           retention-days: 3
+  audit:
+    if: inputs.audit
+    uses: ./.github/workflows/audit.yml

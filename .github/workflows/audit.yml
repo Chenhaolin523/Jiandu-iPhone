@@ -1,14 +1,15 @@
 name: Accessibility audit
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   audit:
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     env:
       XCODE_VERSION: '26.6'
       SDK_VERSION: '10.0.401'
@@ -26,7 +27,7 @@ jobs:
           sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$SDK_VERSION" > global.json
           dotnet workload install ios --version "$WORKLOAD_VERSION"
-          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-arm64 -c Release
+          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-x64 -c Release
       - name: Install the app in a disposable simulator
         run: |
           set -euo pipefail
@@ -38,7 +39,7 @@ jobs:
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-          app=$(find JianDu/bin/Release/net10.0-ios/iossimulator-arm64 -maxdepth 1 -name '*.app' -print -quit)
+          app=$(find JianDu/bin/Release/net10.0-ios/iossimulator-x64 -maxdepth 1 -name '*.app' -print -quit)
           xcrun simctl install "$udid" "$app"
       - name: Run Apple's accessibility audit
         run: |

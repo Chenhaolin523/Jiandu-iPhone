@@ -13,15 +13,16 @@ partial class Reader
 
     public override void LoadView()
     {
-        var table=new ReadingTable {Turn=TurnPage,MagicTap=PerformMagicTap};
+        // Assistive technologies read the page right after the call, so only a finger swipe slides.
+        var table=new ReadingTable {Turn=direction=>TurnPage(direction),MagicTap=PerformMagicTap};
         TableView=table;
         table.Delegate=this;
         table.DataSource=this;
         var left=new UISwipeGestureRecognizer(()=>{
-            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Left);
+            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Left,UI.Animate);
         }) {Direction=UISwipeGestureRecognizerDirection.Left};
         swipeRight=new UISwipeGestureRecognizer(()=>{
-            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Right);
+            if(!UIAccessibility.IsVoiceOverRunning) TurnPage(UIAccessibilityScrollDirection.Right,UI.Animate);
         }) {Direction=UISwipeGestureRecognizerDirection.Right};
         table.AddGestureRecognizer(left);
         table.AddGestureRecognizer(swipeRight);
@@ -82,7 +83,7 @@ partial class Reader
         bool above=anchor!=null && section<anchor.Section;
         double topY=TableView.ContentOffset.Y+TableView.AdjustedContentInset.Top;
         double offsetFromTop=above?TableView.RectForRowAtIndexPath(anchor!).Y-topY:0;
-        bool wasReflowing=reflowing;
+        bool wasReflowing=reflowing,cutShort=above && turning;
         reflowing=true;
         try {
             UIView.PerformWithoutAnimation(()=>{
@@ -99,6 +100,9 @@ partial class Reader
                 }
             });
         } finally {reflowing=wasReflowing;}
+        if(!cutShort) return;
+        turning=false;
+        FinishTurn();
     }
     public override void WillDisplay(UITableView table,UITableViewCell cell,NSIndexPath path)
     {
@@ -118,6 +122,7 @@ partial class Reader
         if(chapter<0 || chapter>=book.Chapters.Length || !ready.Contains(chapter)) return;
         var lines=book.Chapters[chapter].Paragraphs;
         if(lines.Length==0) return;
+        turning=false;
         row=Math.Clamp(row,0,lines.Length-1);
         var path=NSIndexPath.FromRowSection(row,chapter);
         bool smooth=!focus && !alignTop && IsPlayingThisBook && UI.Animate && !UIAccessibility.IsVoiceOverRunning;
@@ -144,7 +149,7 @@ partial class Reader
         TableView.SetContentOffset(new CGPoint(0,top-inset.Top),animated);
         if(!animated) TableView.LayoutIfNeeded();
     }
-    bool TurnPage(UIAccessibilityScrollDirection direction)
+    bool TurnPage(UIAccessibilityScrollDirection direction,bool smooth=false)
     {
         if(!active || loading!=null) return false;
         bool forward=direction==UIAccessibilityScrollDirection.Left;
@@ -153,7 +158,8 @@ partial class Reader
         double height=TableView.Bounds.Height-inset.Top-inset.Bottom;
         if(height<44) return false;
         double delta=Math.Max(height*.55,height-UI.BodyFont.LineHeight*2);
-        bool smooth=UI.Animate && !UIAccessibility.IsVoiceOverRunning;
+        // A second swipe during the slide continues from the page being turned to.
+        if(turning && Math.Abs(turnTarget-top)<height) top=turnTarget;
         double targetTop=Math.Clamp(top+(forward?delta:-delta),0,Math.Max(0,TableView.ContentSize.Height-height));
         if(Math.Abs(targetTop-top)<1) {
             UI.Report(forward?"已到书末":"已到书首");
@@ -161,10 +167,13 @@ partial class Reader
         }
         ScrollTo(targetTop,animated:smooth);
         // While the page slides, the table still reports the old rows.
-        if(smooth) turning=true; else FinishTurn();
+        turning=smooth;
+        turnTarget=targetTop;
+        if(!smooth) FinishTurn();
         return true;
     }
     bool turning;
+    double turnTarget;
     [Export("scrollViewDidEndScrollingAnimation:")]
     public void TurnEnded(UIScrollView view)
     {

@@ -327,6 +327,13 @@ partial class Reader
         var after=TableView.ContentOffset.Y;
         if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Right) || TableView.ContentOffset.Y>=after)
             throw new Exception("Previous page");
+        var origin=TableView.ContentOffset.Y;
+        double height=TableView.Bounds.Height-TableView.AdjustedContentInset.Top-TableView.AdjustedContentInset.Bottom;
+        TurnPage(UIAccessibilityScrollDirection.Left,UI.Animate);
+        TurnPage(UIAccessibilityScrollDirection.Left,UI.Animate);
+        for(int i=0;i<60 && turning;i++) await Task.Delay(50);
+        if(turning || TableView.ContentOffset.Y-origin<height)
+            throw new Exception($"Two quick swipes moved {TableView.ContentOffset.Y-origin} of a {height} page, turning={turning}");
         Change(899,0);
         if(chapter!=899 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==899)) throw new Exception("Previous chapter position");
         Change(900,0);

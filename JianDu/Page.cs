@@ -27,6 +27,7 @@ static class UI
         table.ContentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentBehavior.Always;
     }
     public static bool Animate => !UIAccessibility.IsReduceMotionEnabled;
+    public static UIBarButtonItemStyle DoneStyle => OperatingSystem.IsIOSVersionAtLeast(26)?UIBarButtonItemStyle.Prominent:UIBarButtonItemStyle.Done;
 #if READBOX_PREVIEW
     internal static Action<string>? ObserveAnnouncement;
 #endif

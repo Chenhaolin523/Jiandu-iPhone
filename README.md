@@ -31,7 +31,7 @@
 ### 排查安装问题
 
 - `No valid iOS code signing keys` 或没有匹配的 provisioning profile 时，先在 Xcode 检查 Team、设备和标识。执行 `security find-identity -v -p codesigning`，确认存在可用的 Apple Development 身份。脚本可接收第三个参数，指定匹配的描述文件 UUID。
-- 只想先检查界面时，可在 Apple 芯片 Mac 上运行 `dotnet build JianDu/JianDu.csproj -t:Run -f net10.0-ios -r iossimulator-arm64`。需要已安装 iOS 模拟器运行时。模拟器无法代替 iPhone 旁白、音频及触控测试。
+- 只想先检查界面时，可在 Mac 上运行 `dotnet build JianDu/JianDu.csproj -t:Run -f net10.0-ios -r iossimulator-arm64`；Intel Mac 把末尾换成 `iossimulator-x64`。需要已安装 iOS 模拟器运行时。模拟器无法代替 iPhone 旁白、音频及触控测试。
 - 只有 Windows 时，可以运行下述核心测试。真机版需要可用的 Mac 或 macOS 构建服务以及有效签名。另可由具备 Apple Developer Program 资格的开发者完成签名、上传和 TestFlight 分发。当前包没有签名、没有上传，也没有 TestFlight 邀请。
 
 参考 [Apple 真机运行](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)、[开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)、[免费账户限制](https://developer.apple.com/support/compare-memberships/)及 [Microsoft 的 .NET iOS 设备运行命令](https://learn.microsoft.com/en-us/dotnet/maui/ios/cli)。
