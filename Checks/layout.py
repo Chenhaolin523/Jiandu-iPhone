@@ -101,7 +101,7 @@ for preferred,size,mode in [
                 (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 5:
             raise RuntimeError("Duplicate screen captures")
-        for page in ["shelf-covers","detail","download","bubble"]:
+        for page in ["shelf-covers","detail","download","bubble","playing","page-forward"]:
             if (folder/(page+".png")).exists(): (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         report=name+"\n"+(folder/"done.txt").read_text()
         print(report,flush=True)
@@ -109,7 +109,7 @@ for preferred,size,mode in [
     except Exception as exc:
         # Preserve any completed visual checks if a later step failed.
         if "folder" in locals():
-            for page in ["shelf-covers","detail","download","bubble"]:
+            for page in ["shelf-covers","detail","download","bubble","playing","page-forward"]:
                 shot=folder/(page+".png")
                 if shot.exists(): (out/f"{mode}-{page}.png").write_bytes(shot.read_bytes())
         print("FAILED",name,exc,flush=True)

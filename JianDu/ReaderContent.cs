@@ -90,13 +90,14 @@ partial class Reader
         try {
             UIView.PerformWithoutAnimation(()=>{
                 TableView.ReloadSections(NSIndexSet.FromIndex(section),UITableViewRowAnimation.None);
+                TableView.LayoutIfNeeded();
                 if(!above || anchor==null) return;
                 // ScrollToRow forces UIKit to jump directly to the target section regardless of estimated heights above it.
                 TableView.ScrollToRow(anchor,UITableViewScrollPosition.Top,false);
                 TableView.LayoutIfNeeded();
                 if(anchor.Row==0 && offsetFromTop>1) {
                     ScrollTo(TableView.RectForHeaderInSection(anchor.Section).Y);
-                } else if(offsetFromTop>1) {
+                } else if(Math.Abs(offsetFromTop)>1) {
                     double exactRowY=TableView.RectForRowAtIndexPath(anchor).Y;
                     ScrollTo(exactRowY-offsetFromTop);
                 }
@@ -155,6 +156,8 @@ partial class Reader
     {
         if(!active || loading!=null) return false;
         bool forward=direction==UIAccessibilityScrollDirection.Left;
+        CancelPendingFocus();
+        TableView.LayoutIfNeeded();
         var inset=TableView.AdjustedContentInset;
         double top=TableView.ContentOffset.Y+inset.Top;
         double height=TableView.Bounds.Height-inset.Top-inset.Bottom;
@@ -167,11 +170,27 @@ partial class Reader
             UI.Report(forward?"已到书末":"已到书首");
             return false;
         }
-        ScrollTo(targetTop,animated:smooth);
+        if(!smooth) {
+            turning=false;
+            // Self-sizing rows change the table's absolute offsets as UIKit lays out chapters.
+            // A synchronous accessibility turn must point to a real paragraph before returning.
+            var paths=TableView.IndexPathsForVisibleRows??[];
+            var frames=paths.Select(p=>{
+                var rect=TableView.RectForRowAtIndexPath(p);
+                return (Top:rect.Y-top,Bottom:rect.Y+rect.Height-top);
+            }).ToArray();
+            int anchor=ReadingNavigation.PageAnchor(frames,height,Math.Abs(targetTop-top),forward);
+            if(anchor>=0) {
+                TableView.ScrollToRow(paths[anchor],forward?UITableViewScrollPosition.Top:UITableViewScrollPosition.Bottom,false);
+                TableView.LayoutIfNeeded();
+            } else ScrollTo(targetTop);
+            FinishTurn();
+            return true;
+        }
         // While the page slides, the table still reports the old rows.
-        turning=smooth;
+        ScrollTo(targetTop,animated:true);
+        turning=true;
         turnTarget=targetTop;
-        if(!smooth) FinishTurn();
         return true;
     }
     bool turning;

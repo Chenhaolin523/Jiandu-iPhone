@@ -212,6 +212,7 @@ sealed class DownloadSheet : UIViewController
         state=UI.Label(UIFont.PreferredBody,align:UITextAlignment.Center),
         note=UI.Label(UIFont.PreferredFootnote,UI.DetailColor,align:UITextAlignment.Center);
     readonly UIProgressView bar=Look.Bar();
+    readonly UILabel help=UI.Label(UIFont.PreferredFootnote,UI.DetailColor,align:UITextAlignment.Center);
     readonly UIButton resume,hide,cancel;
     readonly DownloadJob job;
     bool closing;
@@ -265,7 +266,8 @@ sealed class DownloadSheet : UIViewController
         title.Text=job.Book.Title;
         title.IsAccessibilityElement=true;
         title.AccessibilityTraits=UIAccessibilityTrait.Header;
-        state.IsAccessibilityElement=note.IsAccessibilityElement=true;
+        state.IsAccessibilityElement=note.IsAccessibilityElement=help.IsAccessibilityElement=true;
+        help.Text="为避免被书源限制，章节会逐章慢速下载。离开应用后下载可能暂停，回来会自动继续，听书时不受影响。";
         bar.IsAccessibilityElement=true;
         bar.AccessibilityLabel="下载进度";
         bar.AccessibilityTraits|=UIAccessibilityTrait.UpdatesFrequently;
@@ -280,7 +282,10 @@ sealed class DownloadSheet : UIViewController
         var buttons=Look.Stack(UILayoutConstraintAxis.Vertical,10,UIStackViewAlignment.Fill,resume,hide,cancel);
         View.AddSubview(scroll);
         stack.AddArrangedSubview(buttons);
-        stack.SetCustomSpacing(20,note);
+        // Put the actions before the explanation so large text doesn't push them below it.
+        stack.AddArrangedSubview(help);
+        stack.SetCustomSpacing(18,buttons);
+        stack.SetCustomSpacing(16,note);
         Look.Size(cover,84);
         var safe=View.SafeAreaLayoutGuide;
         var content=scroll.ContentLayoutGuide;
@@ -330,7 +335,7 @@ sealed class DownloadSheet : UIViewController
         else if(waits) lines.Add("正在等待");
         else lines.Add(job.Remaining??"正在计算剩余时间");
         if(center.Waiting>0) lines.Add($"另有 {center.Waiting} 本书在等待");
-        if(job.Problem==null) lines.Add("为避免被书源限制，章节会逐章慢速下载。离开应用后下载可能暂停，回来会自动继续，听书时不受影响。");
+        help.Hidden=job.Problem!=null;
         string text=string.Join("\n",lines);
         if(note.Text!=text) note.Text=text;
         // After an error, going on is the main command. Hiding stays available without the swipe.

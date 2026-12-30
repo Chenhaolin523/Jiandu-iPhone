@@ -21,14 +21,11 @@ sealed class AdjustableButton : UIButton
     public AdjustableButton(bool primary=false) : base(CoreGraphics.CGRect.Empty)
     {
         isPrimary=primary;
-        var cfg=primary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.PlainButtonConfiguration;
+        var cfg=UIButtonConfiguration.PlainButtonConfiguration;
         cfg.CornerStyle=UIButtonConfigurationCornerStyle.Capsule;
         cfg.ContentInsets=new NSDirectionalEdgeInsets(8,12,8,12);
         cfg.ImagePadding=5;
-        if(primary) {
-            cfg.BaseBackgroundColor=UI.Accent;
-            cfg.BaseForegroundColor=UIColor.SystemBackground;
-        }
+        if(primary) cfg.BaseForegroundColor=UI.Accent;
         Configuration=cfg;
         ShowsLargeContentViewer=true;
         AddInteraction(new UILargeContentViewerInteraction(null));
@@ -39,15 +36,21 @@ sealed class AdjustableButton : UIButton
     }
     public void SetPillContent(string title,string? symbol=null)
     {
-        var cfg=Configuration ?? (isPrimary ? UIButtonConfiguration.FilledButtonConfiguration : UIButtonConfiguration.PlainButtonConfiguration);
+        var cfg=Configuration ?? UIButtonConfiguration.PlainButtonConfiguration;
         pillTitle=title;
         pillSymbol=symbol;
         bool iconOnly=isPrimary && compact && symbol!=null;
         cfg.ContentInsets=new NSDirectionalEdgeInsets(6,iconOnly?8:10,6,iconOnly?8:10);
         cfg.Title=iconOnly?null:title;
-        cfg.Image=(!string.IsNullOrEmpty(symbol))
-            ? UIImage.GetSystemImage(symbol,UIImageSymbolConfiguration.Create(UIImageSymbolScale.Small))
-            : null;
+        // A toolbar may tint the image and its filled button alike. With one template
+        // symbol the play/pause cutout always shows the contrasting material underneath.
+        string? icon=symbol switch {
+            "play.fill"=>"play.circle.fill",
+            "pause.fill"=>"pause.circle.fill",
+            _=>symbol
+        };
+        cfg.Image=string.IsNullOrEmpty(icon)?null:
+            UIImage.GetSystemImage(icon,UIImageSymbolConfiguration.Create(iconOnly?27f:22f,UIImageSymbolWeight.Regular));
         Configuration=cfg;
         if(TitleLabel is {} label) {
             label.Lines=1;
@@ -56,6 +59,7 @@ sealed class AdjustableButton : UIButton
         }
         AccessibilityLabel=title;
         LargeContentTitle=title;
+        LargeContentImage=cfg.Image;
     }
     // An icon with a spoken name and a value that says how far one tap goes.
     public void SetIcon(string symbol,string label,string value)

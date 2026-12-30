@@ -208,6 +208,7 @@ static class Preview
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap failed");
             await Task.Delay(250);
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="暂停")) throw new Exception("Failed to start speech");
+            Capture("playing");
             if(!reader.TableView.AccessibilityPerformMagicTap()) throw new Exception("Table Magic Tap pause failed");
             if(!reader.ToolbarItems!.Any(item=>item.CustomView?.AccessibilityLabel=="播放")) throw new Exception("Failed to pause to Play label");
             if(!reader.AccessibilityPerformMagicTap()) throw new Exception("Reader Magic Tap resume failed");
@@ -287,7 +288,7 @@ static class Preview
             var longReader=new Reader(stress,900,0);
             nav.PushViewController(longReader,false);
             await Task.Delay(500);
-            await longReader.VerifyPaging();
+            await longReader.VerifyPaging(()=>Capture("page-forward"));
             State.Db.Delete("preview-paging");
             report.Add("Large book chapter 901, async prior-chapter expansion anchor and bidirectional paging OK");
             nav.PopToRootViewController(false);
@@ -394,24 +395,30 @@ partial class Reader
         if(spoken!=null) throw new Exception("Highlight remained after stopping");
         Change(0,0);
     }
-    internal async Task VerifyPaging()
+    internal async Task VerifyPaging(Action captureForward)
     {
         for(int i=0;i<30 && !ready.Contains(899);i++) await Task.Delay(50);
         if(!ready.Contains(899)) throw new Exception("Prior chapter did not warm");
         if(!TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==900)) throw new Exception("Prior chapter expansion shifted viewport away from chapter 901");
-        var start=TableView.ContentOffset.Y;
-        if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Left) || TableView.ContentOffset.Y<=start)
-            throw new Exception("Forward page");
-        var after=TableView.ContentOffset.Y;
-        if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Right) || TableView.ContentOffset.Y>=after)
-            throw new Exception("Previous page");
-        var origin=TableView.ContentOffset.Y;
+        // UIKit re-estimates offscreen rows. Measure travel from the chapter, not from book zero.
+        double AtPage()=>TableView.ContentOffset.Y+TableView.AdjustedContentInset.Top-TableView.RectForHeaderInSection(900).Y;
+        string Status()=>$"chapter={chapter}, row={row}, offset={TableView.ContentOffset.Y}, relative={AtPage()}, active={active}, loading={loading!=null}";
+        TableView.LayoutIfNeeded();
         double height=TableView.Bounds.Height-TableView.AdjustedContentInset.Top-TableView.AdjustedContentInset.Bottom;
+        var start=AtPage();
+        bool advanced=TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Left);
+        captureForward();
+        var after=AtPage();
+        if(!advanced || after-start<height*.45 || chapter<900)
+            throw new Exception($"Forward page from {start}: returned {advanced}, {Status()}");
+        if(!TableView.AccessibilityScroll(UIAccessibilityScrollDirection.Right) || after-AtPage()<height*.45)
+            throw new Exception($"Previous page from {after}: {Status()}");
+        var origin=AtPage();
         TurnPage(UIAccessibilityScrollDirection.Left,UI.Animate);
         TurnPage(UIAccessibilityScrollDirection.Left,UI.Animate);
         for(int i=0;i<60 && turning;i++) await Task.Delay(50);
-        if(turning || TableView.ContentOffset.Y-origin<height)
-            throw new Exception($"Two quick swipes moved {TableView.ContentOffset.Y-origin} of a {height} page, turning={turning}");
+        if(turning || AtPage()-origin<height)
+            throw new Exception($"Two quick swipes moved {AtPage()-origin} of a {height} page, turning={turning}, {Status()}");
         Change(899,0);
         if(chapter!=899 || !TableView.IndexPathsForVisibleRows!.Any(x=>x.Section==899)) throw new Exception("Previous chapter position");
         Change(900,0);

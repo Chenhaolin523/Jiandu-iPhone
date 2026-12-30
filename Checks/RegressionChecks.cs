@@ -96,6 +96,11 @@ static class RegressionChecks
         var readerBook=playbackBook with { Chapters=playbackBook.Chapters.Select(c=>c with {Paragraphs=[]}).ToArray() };
         var origin=new Cursor(0,0);
         var paused=new Cursor(1,0,3);
+        var pageRows=Enumerable.Range(0,13).Select(i=>(Top:120d+i*52,Bottom:172d+i*52)).ToArray();
+        check(ReadingNavigation.PageAnchor(pageRows,660,618,true)==9,"标准字号前翻停在屏幕内完整段落的开头，并保留重叠行");
+        check(ReadingNavigation.PageAnchor(pageRows,660,618,false)==0,"后翻根据可见段落底部定位，不依赖之前章节的估算高度");
+        check(ReadingNavigation.PageAnchor([(-180,950)],660,618,true)==-1 &&
+            ReadingNavigation.PageAnchor([(-180,950)],660,618,false)==-1,"超高段落内仍可按屏前后翻动");
         check(ReadingNavigation.AudioCursor(readerBook,playbackBook,paused,true,origin)==paused,
             "后台跨章后耳机暂停，优先采用播放器的首段与句内位置");
         check(ReadingNavigation.AudioCursor(readerBook,playbackBook,paused,false,new(1,0))==paused,

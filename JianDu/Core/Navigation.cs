@@ -16,6 +16,19 @@ public static class PausedAudio
 }
 public static class ReadingNavigation
 {
+    // Choose a measured paragraph boundary in the overlap of two pages. The coordinates are
+    // relative to the reading area, so earlier chapters can change height without moving the target.
+    public static int PageAnchor(IReadOnlyList<(double Top,double Bottom)> rows,double height,double distance,bool forward)
+    {
+        int best=-1;
+        double moved=0;
+        for(int i=0;i<rows.Count;i++) {
+            double travel=forward?rows[i].Top:height-rows[i].Bottom;
+            if(travel>=height*.55 && travel<=distance && travel>moved) { best=i;moved=travel; }
+        }
+        // A single paragraph may fill the whole viewport. In that case scroll inside it.
+        return best;
+    }
     // The player retains a word offset even after giving up its audio session.
     // A stopped player must not replace a different selection or a newer saved paragraph.
     public static Cursor? AudioCursor(Book reader,Book? audio,Cursor position,bool sessionActive,Cursor expected)
