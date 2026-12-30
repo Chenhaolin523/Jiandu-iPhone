@@ -40,12 +40,12 @@
 | 项目 | iPhone 当前支持 | 范围限制 |
 |---|---|---|
 | 字段 | 3.0 嵌套对象、字符串子规则，部分 2.0 平铺字段 | 旧版常用搜索、发现、目录、正文和替换字段按需转换 |
-| 请求 | 同站 HTTPS GET，{{key}}、{{page}} 和简单页码加减，支持相对网址 | 最多跟随 5 次同站 HTTPS 跳转（允许 www 别名），无登录、Cookie、自定义请求头、POST、验证码或动态网页 |
-| 搜索与发现 | 首屏最多 60 条，最多 4 个并发。支持 名称::网址、换行、&& 以及 title/url 数组 | 发现没有独立列表时回退到搜索；多书源搜索会把关键词发送给参与搜索的站点 |
+| 请求 | 同站 HTTPS GET 和搜索表单 POST，{{key}}、{{page}} 和简单页码加减，支持相对网址 | 最多跟随 5 次同站 HTTPS 跳转（允许 www 别名），无登录、Cookie、自定义请求头、验证码或动态网页 |
+| 搜索与发现 | 每个书源首屏最多 60 条，最多 16 个并发。支持 名称::网址、换行、&& 以及 title/url 数组 | 发现没有独立列表时回退到搜索；多书源搜索会把关键词发送给参与搜索的站点 |
 | HTML | AngleSharp CSS、class.、tag.、id.、text.、children、@ 链式取值、正负下标 | 与 JSoup 的伪类、文本空格、多节点取值、HTML 清理等仍有差别 |
 | 组合 | 支持基础的 &#124;&#124; 回退、&& 合并、%% 交替、## 正则替换、目录倒序 | 暂不支持完整嵌套运算、任意变量或 Java 正则全部语义 |
 | JSON | 字段路径、数组索引、负下标和 [*] | 不支持复杂 JSONPath 过滤器、递归查询和 XPath |
-| 目录和正文 | tocUrl 可缺省，支持 nextTocUrl、nextContentUrl 单链接翻页，正文分段和 replaceRegex | 每个目录或章节最多 12 页，目录上限 10000 章 |
+| 目录和正文 | tocUrl 可缺省，支持 nextTocUrl、nextContentUrl 单链接翻页，正文分段和 replaceRegex | 目录最多 120 页，章节最多 12 页，目录上限 10000 章 |
 | 脚本 | JavaScriptCore 只运行内置的 result.trim()、result.toLowerCase()、result.toUpperCase()、decodeURIComponent(result) 字段转换 | 不执行导入的任意 JavaScript、Java 扩展或 WebView 脚本 |
 
 「规则待实测」和「需核对」是静态检查结果。进入具体书源后可以检测首页和验证搜索，再任选一本已获授权的书核对目录、首章与后续章节。首页可访问只说明连接成功。
