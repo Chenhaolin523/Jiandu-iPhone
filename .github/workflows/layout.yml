@@ -16,6 +16,10 @@ on:
         type: boolean
         description: Test clean launch and upgrade of a Build 7 library
         default: false
+      build_only:
+        type: boolean
+        description: Only compile the preview build, start no simulator
+        default: false
       audit:
         type: boolean
         description: Also run Apple's accessibility audit
@@ -53,8 +57,9 @@ jobs:
           dotnet workload install ios --version "$WORKLOAD_VERSION"
           dotnet build JianDu/JianDu.csproj -f net10.0-ios -r "$SIMULATOR_RID" -c Release -p:LayoutReview=true
       - name: Verify native layouts
+        if: ${{ !inputs.build_only }}
         run: python3 Checks/layout.py ${{ matrix.device }} ${{ inputs.startup_only && '--startup-only' || '' }}
-      - if: always()
+      - if: ${{ always() && !inputs.build_only }}
         uses: actions/upload-artifact@v7
         with:
           name: iPhone-layouts-${{ matrix.device }}

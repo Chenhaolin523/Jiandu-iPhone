@@ -101,6 +101,9 @@ for preferred,size,mode in [
                 (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         if len(set(p.read_bytes() for p in out.glob(mode+"-*.png"))) != 5:
             raise RuntimeError("Duplicate screen captures")
+        # Only the standard text size shows covers, so these are extra.
+        for page in ["shelf-covers","detail"]:
+            if (folder/(page+".png")).exists(): (out/f"{mode}-{page}.png").write_bytes((folder/(page+".png")).read_bytes())
         report=name+"\n"+(folder/"done.txt").read_text()
         print(report,flush=True)
         (out/(mode+".txt")).write_text(report)

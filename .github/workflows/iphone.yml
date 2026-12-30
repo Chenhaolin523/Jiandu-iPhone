@@ -1,14 +1,24 @@
 name: JianDu iPhone
 on:
   workflow_dispatch:
+    inputs:
+      xcode:
+        type: choice
+        description: Xcode version (TestFlight builds with 26.6)
+        options: ['27.2', '26.6']
+        default: '27.2'
 
 permissions:
   contents: read
 
 jobs:
   ipa:
-    runs-on: xcode-27
-    timeout-minutes: 35
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26-intel' || 'xcode-27' }}
+    env:
+      XCODE_VERSION: ${{ inputs.xcode || '27.2' }}
+      SDK_VERSION: ${{ inputs.xcode == '26.6' && '10.0.401' || '10.0.405' }}
+      WORKLOAD_VERSION: ${{ inputs.xcode == '26.6' && '10.0.401' || '10.0.405.1' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
@@ -25,20 +35,20 @@ jobs:
           fi
           test -f "$root/JianDu/JianDu.csproj"
           echo "APP_ROOT=$root" >> "$GITHUB_ENV"
-          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          echo '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' > "$root/global.json"
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$SDK_VERSION" > "$root/global.json"
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.405'
+          dotnet-version: ${{ env.SDK_VERSION }}
       - name: Compile iPhone Release without an Apple signing identity
         shell: bash
         run: |
           set -euo pipefail
           cd "$APP_ROOT"
           dotnet --version
-          dotnet workload install ios --version 10.0.405.1
+          dotnet workload install ios --version "$WORKLOAD_VERSION"
           dotnet build JianDu/JianDu.csproj -f net10.0-ios -c Release -r ios-arm64 \
             -p:EnableCodeSigning=false -p:CodesignRequireProvisioningProfile=false \
             -p:BuildIpa=false -p:ArchiveOnBuild=false
@@ -52,7 +62,7 @@ jobs:
           test -x "$app/$exe"
           xcrun lipo "$app/$exe" -verify_arch arm64
           xcrun vtool -show-build "$app/$exe" | grep -E 'platform[[:space:]]+IOS[[:space:]]*$'
-          /usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist" | grep -E '^iphoneos27\.'
+          /usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$app/Info.plist" | grep -E "^iphoneos${XCODE_VERSION%%.*}\."
           cd "$RUNNER_TEMP"
           mkdir -p Payload
           ditto "$app" Payload/JianDu.app
