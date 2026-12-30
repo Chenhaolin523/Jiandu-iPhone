@@ -10,22 +10,31 @@ sealed class DownloadJob(Book book)
 {
     long started;
     int since;
-    public Book Book {get;}=book;
+    readonly HashSet<int> saved=[],skipped=[];
+    public Book Book {get;private set;}=book;
     public SortedSet<int> Left {get;}=[];
-    public int Saved {get;private set;}
-    public int Skipped {get;private set;}
+    public int Saved=>saved.Count;
+    public int Skipped=>skipped.Count;
     // Why it stopped. The job stays, so that it can go on from the same chapter.
     public string? Problem {get;set;}
     public int Total=>Left.Count+Saved+Skipped;
     public float Share=>Total==0?0:(Saved+Skipped)/(float)Total;
     public int Percent=>(int)(Share*100);
     public string Count=>$"已下载 {Saved} 章，共 {Total} 章"+(Skipped==0?"":$"，{Skipped} 章未能读取");
+    // The table of contents may have grown since the job began. Chapters that failed before get another chance.
+    public void Add(Book latest,IEnumerable<int> missing)
+    {
+        Book=latest;
+        Left.UnionWith(missing.Where(i=>!saved.Contains(i)));
+        skipped.ExceptWith(Left);
+        Problem=null;
+    }
     public void Begin() { started=Environment.TickCount64;since=0;Problem=null; }
     public void Finish(int index,bool ok)
     {
         Left.Remove(index);
         since++;
-        if(ok) Saved++; else Skipped++;
+        (ok?saved:skipped).Add(index);
     }
     // A few chapters are needed before the speed means anything.
     public string? Remaining {
@@ -91,8 +100,7 @@ sealed class DownloadCenter
             if(Db.FindSource(book.Source)==null) throw new InvalidDataException("请先恢复这本书对应的书源。");
             var job=For(id);
             if(job==null) jobs.Add(job=new DownloadJob(book));
-            job.Left.UnionWith(missing);
-            job.Problem=null;
+            job.Add(book,missing);
             Next();
             // Another book may be downloading. One that stopped with an error does not hold up this one.
             if(Current==job) { DownloadSheet.Show();UI.Say($"开始下载《{book.Title}》，共 {job.Left.Count} 章",queue:true); }
@@ -175,14 +183,15 @@ sealed class DownloadSheet : UIViewController
         state=UI.Label(UIFont.PreferredBody,align:UITextAlignment.Center),
         note=UI.Label(UIFont.PreferredFootnote,UI.DetailColor,align:UITextAlignment.Center);
     readonly UIProgressView bar=Look.Bar();
-    readonly UIButton hide,cancel;
-    DownloadJob job;
+    readonly UIButton resume,hide,cancel;
+    readonly DownloadJob job;
     bool closing;
 
     DownloadSheet(DownloadJob job)
     {
         this.job=job;
-        hide=UI.Pill("隐藏",null,true,Primary);
+        resume=UI.Pill("继续下载","arrow.clockwise",true,()=>DownloadCenter.Shared.Continue(job));
+        hide=UI.Pill("隐藏",null,true,Leave);
         cancel=UI.Pill("取消下载",null,false,Cancel);
         ModalPresentationStyle=UIModalPresentationStyle.PageSheet;
         if(SheetPresentationController is {} sheet) {
@@ -209,11 +218,6 @@ sealed class DownloadSheet : UIViewController
         closing=true;
         DismissViewController(UI.Animate,null);
     }
-    void Primary()
-    {
-        if(job.Problem==null) Leave();
-        else DownloadCenter.Shared.Continue(job);
-    }
     void Cancel()
     {
         Leave();
@@ -227,12 +231,15 @@ sealed class DownloadSheet : UIViewController
         View.AccessibilityViewIsModal=true;
         cover.Image=BookArt.Cover(job.Book.Id,job.Book.Title,()=>Db.Cover(job.Book.Id),84,84*Look.CoverRatio,job.Book.Author);
         cover.Hidden=UI.Large;
+        resume.Hidden=true;
         title.Text=job.Book.Title;
         title.IsAccessibilityElement=true;
         title.AccessibilityTraits=UIAccessibilityTrait.Header;
         state.IsAccessibilityElement=note.IsAccessibilityElement=true;
         bar.IsAccessibilityElement=true;
         bar.AccessibilityLabel="下载进度";
+        bar.AccessibilityTraits|=UIAccessibilityTrait.UpdatesFrequently;
+        resume.AccessibilityIdentifier="download.resume";
         hide.AccessibilityIdentifier="download.hide";
         cancel.AccessibilityIdentifier="download.cancel";
         var stack=Look.Stack(UILayoutConstraintAxis.Vertical,10,UIStackViewAlignment.Center,cover,title,bar,state,note);
@@ -240,7 +247,7 @@ sealed class DownloadSheet : UIViewController
         stack.SetCustomSpacing(18,title);
         var scroll=new UIScrollView {TranslatesAutoresizingMaskIntoConstraints=false};
         scroll.AddSubview(stack);
-        var buttons=Look.Stack(UILayoutConstraintAxis.Vertical,10,UIStackViewAlignment.Fill,hide,cancel);
+        var buttons=Look.Stack(UILayoutConstraintAxis.Vertical,10,UIStackViewAlignment.Fill,resume,hide,cancel);
         View.AddSubview(scroll);
         View.AddSubview(buttons);
         Look.Size(cover,84);
@@ -296,8 +303,12 @@ sealed class DownloadSheet : UIViewController
         if(job.Problem==null) lines.Add("为避免被书源限制，章节会逐章慢速下载。离开应用后下载可能暂停，回来会自动继续，听书时不受影响。");
         string text=string.Join("\n",lines);
         if(note.Text!=text) note.Text=text;
-        string action=job.Problem==null?"隐藏":"继续下载";
-        if(hide.Configuration?.Title!=action) UI.SetPill(hide,action,null,true);
+        // After an error, going on is the main command. Hiding stays available without the swipe.
+        bool stopped=job.Problem!=null;
+        if(resume.Hidden!=stopped) return;
+        resume.Hidden=!stopped;
+        UI.SetPill(hide,"隐藏",null,!stopped);
+        if(stopped && UIAccessibility.IsVoiceOverRunning) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,state);
     }
 }
 
@@ -315,6 +326,7 @@ sealed class DownloadBubble : UIButton
     };
     public Action? SwitchSide;
     public Func<bool>? OnLeft;
+    string offered="";
     public DownloadBubble() : base(new CGRect(0,0,Size,Size))
     {
         Layer.ShadowColor=UIColor.Black.CGColor;
@@ -375,12 +387,18 @@ sealed class DownloadBubble : UIButton
         symbol.Image=UIImage.GetSystemImage(stopped?"exclamationmark":"arrow.down");
         symbol.TintColor=stopped?UIColor.SystemRed:UIColor.Label;
         string label=stopped?$"《{job.Book.Title}》下载已停止":$"正在下载《{job.Book.Title}》";
-        if(AccessibilityLabel!=label) { AccessibilityLabel=label;LargeContentTitle=label; }
+        if(AccessibilityLabel!=label) AccessibilityLabel=label;
         string value=stopped?job.Problem!:job.Percent+"%";
-        if(AccessibilityValue!=value) AccessibilityValue=value;
+        if(AccessibilityValue!=value) { AccessibilityValue=value;LargeContentTitle=label+"，"+value; }
         AccessibilityHint="展开下载进度";
-        AccessibilityTraits=UIAccessibilityTrait.Button|UIAccessibilityTrait.UpdatesFrequently;
-        AccessibilityCustomActions=Commands().Skip(1).Select(x=>new UIAccessibilityCustomAction(x.Title,
+        // Not UpdatesFrequently: a listener whose focus rests here would hear every single percent.
+        AccessibilityTraits=UIAccessibilityTrait.Button;
+        // Replacing the actions resets the rotor, so they change only when their words do.
+        var commands=Commands();
+        string words=string.Join("\n",commands.Select(x=>x.Title))+job.Book.Id;
+        if(words==offered) return;
+        offered=words;
+        AccessibilityCustomActions=commands.Skip(1).Select(x=>new UIAccessibilityCustomAction(x.Title,
             (UIAccessibilityCustomActionHandler)(_=>{x.Run();return true;}))).ToArray();
     }
 }
@@ -440,6 +458,12 @@ static class UpdateCheck
         if(task.IsCancellationRequested) { UI.Report("已停止检查更新");return; }
         var news=results.Where(x=>x.Added>0).ToArray();
         var failed=results.Where(x=>x.Problem!=null).ToArray();
+        if(failed.Length==results.Length) {
+            // Nothing was refreshed, so this must not sound like success.
+            shelf.Notice("未能刷新",failed.Select(x=>x.Problem).Distinct().Count()==1?failed[0].Problem+"，请稍后再试。"
+                :string.Join("\n",failed.Select(x=>$"《{x.Entry.Title}》{x.Problem}")));
+            return;
+        }
         string summary="已刷新，"+(news.Length>0?$"{news.Length} 本书有更新，共新增 {news.Sum(x=>x.Added)} 章"
             :failed.Length==0?"所有书籍都是最新":"没有发现新章节");
         // The same crisp double tap as removing a book.

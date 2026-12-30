@@ -24,6 +24,7 @@ public static class Offline
     public const int Ahead=50;
     static readonly TimeSpan[] Backoff=[TimeSpan.FromSeconds(5),TimeSpan.FromSeconds(20),TimeSpan.FromSeconds(60)];
     const int GiveUpAfter=5;
+    const string Limited="书源暂时限制了访问，请过一段时间再继续。";
     static bool Refused(Exception ex)=>ex is HttpRequestException {
         StatusCode:HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable};
     // A missing page or a rule that no longer matches does not improve by asking again.
@@ -43,7 +44,7 @@ public static class Offline
     {
         int saved=0,skipped=0,failures=0;
         while(next() is int index) {
-            bool ok=false;
+            bool ok=false,refused=false;
             for(int attempt=0;;attempt++) {
                 ct.ThrowIfCancellationRequested();
                 try {
@@ -52,15 +53,18 @@ public static class Offline
                     break;
                 } catch(Exception ex) when(!ct.IsCancellationRequested && ex is not SqliteException) {
                     if(!Transient(ex)) break;
+                    refused=Refused(ex);
+                    // One forbidden chapter may simply need a payment. Several in a row are a block and end the job below.
+                    if(attempt==1 && ex is HttpRequestException {StatusCode:HttpStatusCode.Forbidden}) break;
                     if(attempt==Backoff.Length)
-                        return new(saved,skipped,Refused(ex)?"书源暂时限制了访问，请过一段时间再继续。":"网络连接失败，请检查网络后继续。");
+                        return new(saved,skipped,refused?Limited:"网络连接失败，请检查网络后继续。");
                 }
                 await delay(Backoff[attempt],ct);
             }
             if(ok) { saved++;failures=0; }
             else { skipped++;failures++; }
             finished(index,ok);
-            if(failures==GiveUpAfter) return new(saved,skipped,$"连续 {GiveUpAfter} 章无法读取，书源规则可能已失效。");
+            if(failures==GiveUpAfter) return new(saved,skipped,refused?Limited:$"连续 {GiveUpAfter} 章无法读取，书源规则可能已失效。");
         }
         return new(saved,skipped,null);
     }

@@ -479,11 +479,11 @@ static class Screens
         p.Header("阅读");
         Row("阅读与听书",Preferences,"textformat.size",Orange);
         Row("阅读历史",HistoryPage,"clock.fill",Purple);
-        p.Menu("书架显示方式",["封面","列表"],Option("shelfView",2),index=>{Prefs.SetInt(index,"shelfView");UI.Haptic();});
+        p.Menu("书架显示方式",["封面","列表"],Option("shelfView",2),index=>{Prefs.SetInt(index,"shelfView");UI.Haptic();},"square.grid.2x2.fill",Teal);
         p.Header("内容与数据");
         Row("书源管理",Sources,"globe",Blue);
         Row("备份与恢复",Backups,"externaldrive.fill",Green);
-        Row("WebDAV 同步",Sync,"arrow.triangle.2.circlepath",Teal);
+        Row("WebDAV 同步",Sync,"arrow.triangle.2.circlepath",Slate);
         p.Header("使用帮助");
         p.Add("阅读正文时，点按段落可添加书签或从本段朗读，也可以通过顶部目录和底部工具栏控制章节与朗读。");
         p.Add("阅读样式跟随系统字体和显示设置。应用朗读由你主动启动，锁屏或离开正文页后仍可继续，可通过底部迷你播放器控制朗读或返回正文。");

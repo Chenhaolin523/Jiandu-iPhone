@@ -90,6 +90,9 @@ sealed class CoverTile : UIControl
     {
         TranslatesAutoresizingMaskIntoConstraints=false;
         more.SetImage(UIImage.GetSystemImage("ellipsis"),UIControlState.Normal);
+        // "新增 123 章" must stay whole next to the menu button.
+        status.AdjustsFontSizeToFitWidth=true;
+        status.MinimumScaleFactor=.7f;
         foreach(var view in new UIView[]{cover,title,status,more}) AddSubview(view);
         NSLayoutConstraint.ActivateConstraints([
             cover.LeadingAnchor.ConstraintEqualTo(LeadingAnchor),

@@ -677,6 +677,11 @@ static class RegressionChecks
         check(refused.Report.Stopped?.Contains("限制")==true && refused.Tried.Length==4 && refused.Tried.All(i=>i==0),"持续被拒绝时停止，不再请求后面的章节");
         var gone=await Run(8,(i,_)=>i==2?new HttpRequestException("gone",null,HttpStatusCode.NotFound):null);
         check(gone.Report==new DownloadReport(7,1,null) && waits.Count==0,"单章不存在时跳过，不重复请求");
+        var forbidden=new HttpRequestException("pay",null,HttpStatusCode.Forbidden);
+        var paid=await Run(6,(i,_)=>i==2?forbidden:null);
+        check(paid.Report==new DownloadReport(5,1,null) && paid.Tried.Count(i=>i==2)==2,"单个付费章节重试一次后跳过，不卡住整本下载");
+        var blocked=await Run(20,(_,_)=>forbidden);
+        check(blocked.Report is {Skipped:5,Stopped:{} why} && why.Contains("限制"),"连续多章被拒绝时按限流处理并停止");
         var broken=await Run(20,(_,_)=>new InvalidDataException("规则"));
         check(broken.Report is {Skipped:5,Stopped:not null} && broken.Tried.Length==5,"连续 5 章无法解析时停止");
         using(var stop=new CancellationTokenSource()) {

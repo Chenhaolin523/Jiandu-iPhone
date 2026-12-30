@@ -343,15 +343,17 @@ sealed class MenuCell : UITableViewCell
         TintColor=UIColor.TertiaryLabel,
         IsAccessibilityElement=false
     };
+    readonly UIImageView icon=new() {IsAccessibilityElement=false,ContentMode=UIViewContentMode.Center};
     public MenuCell(UITableViewCellStyle style,string reuse) : base(style,reuse)
     {
         SelectionStyle=UITableViewCellSelectionStyle.None;
         IsAccessibilityElement=false;
         chevron.SizeToFit();
-        var labels=new UIStackView([nameLabel,choiceLabel]) {
-            Axis=UILayoutConstraintAxis.Vertical,Spacing=5,UserInteractionEnabled=false,
-            TranslatesAutoresizingMaskIntoConstraints=false
-        };
+        var words=Look.Stack(UILayoutConstraintAxis.Vertical,5,UIStackViewAlignment.Fill,nameLabel,choiceLabel);
+        var labels=Look.Stack(UILayoutConstraintAxis.Horizontal,16,UIStackViewAlignment.Center,icon,words);
+        labels.UserInteractionEnabled=false;
+        icon.SetContentHuggingPriority(1000,UILayoutConstraintAxis.Horizontal);
+        icon.SetContentCompressionResistancePriority(1000,UILayoutConstraintAxis.Horizontal);
         ContentView.AddSubview(labels);
         ContentView.AddSubview(trigger);
         var margins=ContentView.LayoutMarginsGuide;
@@ -367,8 +369,10 @@ sealed class MenuCell : UITableViewCell
             trigger.BottomAnchor.ConstraintEqualTo(ContentView.BottomAnchor)
         ]);
     }
-    public void Configure(string title,string[] options,int selected,Action<int> choose,string identifier)
+    public void Configure(string title,string[] options,int selected,Action<int> choose,string identifier,string? symbol,UIColor? tile)
     {
+        icon.Hidden=UI.Large || symbol==null || tile==null;
+        if(!icon.Hidden) icon.Image=BookArt.Tile(symbol!,tile!);
         string value=options[Math.Clamp(selected,0,options.Length-1)];
         nameLabel.Text=title;
         choiceLabel.Text=value;
@@ -409,7 +413,7 @@ class Page : UITableViewController
     bool hasGrid;
     // Rebuilt when a download ends, because the page shows how much of a book is saved.
     public bool ShowsDownloads {get;init;}
-    (string Name,string? Detail,int Section,int Row)? returnTarget;
+    (string Name,string? Detail,int Section,int Row,bool Card)? returnTarget;
     (int Section,int Row)? initialTarget;
     public (string Summary,string Detail)? ImportResult {get;set;}
     public bool HasRows => sections.Any(s=>s.Items.Count>0);
@@ -437,13 +441,14 @@ class Page : UITableViewController
             Selected=selected,Options=options,Symbol=symbol,Adjust=adjust,Hint=hint,Loading=loading,Destructive=destructive,
             CoverKey=bookKey,CoverData=bookKey==null?null:()=>State.Db.Cover(bookKey)
         });
-    public void Menu(string name,string[] options,int selected,Action<int> choose)=>
-        Add(new ListRow(name,options[Math.Clamp(selected,0,options.Length-1)]) {Menu=new(options,selected,choose)});
+    public void Menu(string name,string[] options,int selected,Action<int> choose,string? symbol=null,UIColor? tile=null)=>
+        Add(new ListRow(name,options[Math.Clamp(selected,0,options.Length-1)]) {Menu=new(options,selected,choose),Symbol=symbol,Tile=tile});
     public void Header(string name) => sections.Add(new Section(name));
     public void Empty(string symbol,string title,string text)=>
         Add(new ListRow(title,text) {Look=RowLook.Empty,Symbol=symbol});
     // Covers side by side. Rotation and iPad widths change how many fit.
-    int Columns=>Math.Max(3,(int)(TableWidth/128));
+    // Larger text gets fewer and wider covers.
+    int Columns=>UI.BodyFont.PointSize>=21?Math.Max(2,(int)(TableWidth/180)):Math.Max(3,(int)(TableWidth/128));
     double TableWidth=>TableView.Bounds.Width>0?TableView.Bounds.Width:390;
     public void Grid(IEnumerable<ListRow> books)
     {
@@ -507,14 +512,7 @@ class Page : UITableViewController
             return;
         }
         if (returnTarget is { } previous && UIAccessibility.IsVoiceOverRunning && HasRows) {
-            (int s,int r)? match=null;
-            for(int s=0;s<sections.Count && match==null;s++)
-                for(int r=0;r<sections[s].Items.Count;r++)
-                    if(sections[s].Items[r].Name==previous.Name && sections[s].Items[r].Detail==previous.Detail) { match=(s,r); break; }
-            for(int s=0;s<sections.Count && match==null;s++)
-                for(int r=0;r<sections[s].Items.Count;r++)
-                    if(sections[s].Items[r].Holds(previous.Name)) { match=(s,r); break; }
-            if(match is {} found) FocusRow(found.r,found.s,previous.Name);
+            if(Find(previous.Name,previous.Detail,previous.Card) is {} found) FocusRow(found.Row,found.Section,previous.Name);
             else if(previous.Section<sections.Count && sections[previous.Section].Items.Count>0)
                 UI.Focus(TableView,Math.Min(previous.Row,sections[previous.Section].Items.Count-1),previous.Section);
             else FocusFirst();
@@ -532,6 +530,15 @@ class Page : UITableViewController
         if (keepsRunning) return;
         if (IsMovingFromParentViewController || NavigationController?.TopViewController != this || TabBarController?.SelectedViewController!=NavigationController) busy?.Cancel();
     }
+    // The book to continue with is on the shelf twice, on its card and among the others. Prefer the kind that was used.
+    (int Section,int Row)? Find(string name,string? detail,bool card)
+    {
+        var rows=sections.SelectMany((section,s)=>section.Items.Select((row,r)=>(Row:row,At:(Section:s,Row:r)))).Where(x=>x.Row.Holds(name))
+            .OrderByDescending(x=>(x.Row.Look==RowLook.Continue)==card)
+            .ThenByDescending(x=>detail!=null && (x.Row.Detail==detail || x.Row.Books?.Any(b=>b.Name==name && b.Detail==detail)==true));
+        foreach(var (_,at) in rows) return at;
+        return null;
+    }
     void FocusRow(int row,int section,string name)
     {
         if(sections[section].Items[row].Books==null) { UI.Focus(TableView,row,section); return; }
@@ -546,21 +553,20 @@ class Page : UITableViewController
     {
         if(!IsViewLoaded) return;
         string? name=null;
+        bool card=false;
         if(UIAccessibility.IsVoiceOverRunning && ViewIfLoaded?.Window!=null) foreach(var cell in TableView.VisibleCells) {
             if(cell is CoverGridCell grid) name??=grid.FocusedName;
-            else if(cell.AccessibilityElementIsFocused()) name??=(cell as ListCell)?.RowName??cell.AccessibilityLabel;
+            else if(cell.AccessibilityElementIsFocused()) {
+                name??=(cell as ListCell)?.RowName??cell.AccessibilityLabel;
+                card=cell is ContinueCell;
+            }
         }
         Refresh();
-        if(name==null) return;
+        if(name==null || Find(name,null,card) is not {} found) return;
         TableView.LayoutIfNeeded();
-        for(int s=0;s<sections.Count;s++)
-            for(int r=0;r<sections[s].Items.Count;r++) {
-                if(!sections[s].Items[r].Holds(name)) continue;
-                var cell=TableView.CellAt(NSIndexPath.FromRowSection(r,s));
-                UIView? target=cell is CoverGridCell grid?grid.Tile(name):cell;
-                if(target!=null) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,target);
-                return;
-            }
+        var now=TableView.CellAt(NSIndexPath.FromRowSection(found.Row,found.Section));
+        UIView? target=now is CoverGridCell line?line.Tile(name):now;
+        if(target!=null) UIAccessibility.PostNotification(UIAccessibilityPostNotification.LayoutChanged,target);
     }
     // Shows a row with the same name anew and lets its height change, while every other row stays where it is.
     public void Replace(ListRow row)
@@ -653,14 +659,14 @@ class Page : UITableViewController
             menuCell.Configure(item.Name,menuChoice.Options,menuChoice.Selected,idx=>{
                 menuChoice.Choose(idx);
                 Refresh();
-            },identifier);
+            },identifier,item.Symbol,item.Tile);
             return menuCell;
         }
         if(item.Books is {} books) {
             string reuse="grid"+Columns;
             var grid=table.DequeueReusableCell(reuse) as CoverGridCell ?? new CoverGridCell(Columns,reuse);
             grid.Show(books,TableWidth,identifier,book=>{
-                returnTarget=(book.Name,book.Detail,path.Section,path.Row);
+                returnTarget=(book.Name,book.Detail,path.Section,path.Row,false);
                 try { book.Run?.Invoke(); } catch(Exception ex) { this.Notice("操作未完成",ex.Message); }
             },Execute);
             return grid;
@@ -710,7 +716,7 @@ class Page : UITableViewController
     {
         table.DeselectRow(path,false);
         if (RowAt(path) is not {Run:{} run} item) return;
-        returnTarget=(item.Name,item.Detail,path.Section,path.Row);
+        returnTarget=(item.Name,item.Detail,path.Section,path.Row,item.Look==RowLook.Continue);
         try { run(); } catch (Exception ex) { this.Notice("操作未完成",ex.Message); }
     }
     public async void Work(string status,Func<CancellationToken,Task> action,bool streamingSearch=false,int timeoutSeconds=90,bool keepRunning=false)

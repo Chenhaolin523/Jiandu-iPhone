@@ -255,6 +255,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     bool bubbleLeft;
     double bubbleLift;
     CGPoint dragStart;
+    bool dragging;
     NSObject? activeObserver;
 #if READBOX_TAB_ACCESSORY
     // Trial build only: the system places the player and draws its glass on iOS 26 and later.
@@ -346,7 +347,7 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     double BubbleCeiling(UIView root)=>root.SafeAreaInsets.Top+60;
     void PlaceBubble()
     {
-        if(View is not {} root || bubble.Hidden || root.Bounds.Width<=0) return;
+        if(View is not {} root || bubble.Hidden || dragging || root.Bounds.Width<=0) return;
         double floor=BubbleFloor(root),size=DownloadBubble.Size;
         bubbleLift=Math.Clamp(bubbleLift,0,Math.Max(0,floor-BubbleCeiling(root)));
         double x=bubbleLeft?root.SafeAreaInsets.Left+14:root.Bounds.Width-root.SafeAreaInsets.Right-14-size;
@@ -360,11 +361,12 @@ sealed class RootTabController : UITabBarController, IUINavigationControllerDele
     void DragBubble(UIPanGestureRecognizer pan)
     {
         if(View is not {} root) return;
-        if(pan.State==UIGestureRecognizerState.Began) dragStart=bubble.Center;
+        if(pan.State==UIGestureRecognizerState.Began) { dragStart=bubble.Center;dragging=true; }
         var moved=pan.TranslationInView(root);
         var center=new CGPoint(dragStart.X+moved.X,dragStart.Y+moved.Y);
         if(pan.State==UIGestureRecognizerState.Changed) bubble.Center=center;
-        if(pan.State is not (UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled)) return;
+        if(pan.State is not (UIGestureRecognizerState.Ended or UIGestureRecognizerState.Cancelled or UIGestureRecognizerState.Failed)) return;
+        dragging=false;
         bubbleLeft=center.X<root.Bounds.Width/2;
         bubbleLift=BubbleFloor(root)-(center.Y-DownloadBubble.Size/2);
         SettleBubble();
