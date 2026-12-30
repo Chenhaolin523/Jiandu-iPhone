@@ -82,7 +82,7 @@ static class BookArt
     // The picture data is requested only when the finished cover is not cached yet.
     public static UIImage Cover(string key,string title,Func<byte[]?>? load,float width=44f,float height=60f,string author="")
     {
-        string cacheKey=$"{key}\n{title}:{width}x{height}";
+        string cacheKey=$"{key}\n{title}\n{author}:{width}x{height}";
         if(cache.TryGetValue(cacheKey,out var hit)) return hit;
         if(cache.Count>=MaxCache) cache.Clear();
         var rawCover=load?.Invoke();
@@ -171,7 +171,16 @@ static class BookArt
         Write(title,size,UIFontWeight.Bold,height*.17f,height*.5f,250);
         UIColor.FromRGBA(255,255,255,120).SetFill();
         UIGraphics.RectFill(new CGRect(left+room*.35f,height*.73f,room*.3f,1));
-        if(!string.IsNullOrWhiteSpace(author)) Write(author,Math.Max(9f,size*.62f),UIFontWeight.Regular,height*.78f,height*.14f,225);
+        if(!string.IsNullOrWhiteSpace(author)) {
+            // Mixed Latin and Chinese names often fit even when a character-count estimate clips them.
+            using var name=new NSString(author.Trim());
+            using var line=new NSMutableParagraphStyle {Alignment=UITextAlignment.Center,LineBreakMode=UILineBreakMode.TailTruncation};
+            var attrs=new UIStringAttributes {
+                Font=UIFont.SystemFontOfSize(Math.Max(9f,size*.62f)),
+                ForegroundColor=UIColor.FromRGBA(255,255,255,225),ParagraphStyle=line
+            };
+            name.DrawString(new CGRect(left,height*.78f,room,height*.14f),attrs);
+        }
     }
 
     // Call after a book is imported again or removed, since its cover may have changed.

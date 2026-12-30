@@ -86,6 +86,7 @@ static class Preview
     {
         var root=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         void Report(string step,string text)=>File.WriteAllText(Path.Combine(root,step+".txt"),text);
+        var layoutErrors=new List<string>();
         try {
             await Task.Delay(1000);
             var tabs=(UITabBarController)window.RootViewController!;
@@ -109,18 +110,26 @@ static class Preview
                 await Task.Delay(650);
                 var vc=(UITableViewController)nav.TopViewController!;
                 var table=vc.TableView;
+                table.LayoutIfNeeded();
                 var visible=table.VisibleCells;
                 if(visible.Length==0) throw new Exception(page+" empty");
                 foreach(var cell in visible) {
-                    bool ok=cell is CoverGridCell grid
-                        ? grid.Tiles is {Length:>0} tiles && tiles.All(t=>!string.IsNullOrWhiteSpace(t.AccessibilityLabel) && t.Bounds.Width>=44)
-                        : cell is BookTopCell || cell is MenuCell
-                        ? Descendants(cell.ContentView).OfType<UIButton>().Any(b=>b.IsAccessibilityElement && !string.IsNullOrWhiteSpace(b.AccessibilityLabel) && b.Bounds.Height>=44)
-                        : cell.IsAccessibilityElement && !string.IsNullOrWhiteSpace(cell.AccessibilityLabel);
-                    if(!ok)
-                        throw new Exception(page+" missing label");
+                    cell.LayoutIfNeeded();
+                    static bool Labeled(UIView item)=>item.IsAccessibilityElement && !string.IsNullOrWhiteSpace(item.AccessibilityLabel);
+                    static string Describe(UIView item)=>$"{item.GetType().Name} {item.AccessibilityIdentifier} element={item.IsAccessibilityElement} label={item.AccessibilityLabel} size={item.Bounds}";
+                    if(cell is BookTopCell || cell is MenuCell) {
+                        var children=Descendants(cell.ContentView).ToArray();
+                        var commands=children.OfType<UIButton>().ToArray();
+                        if(!commands.Any(b=>Labeled(b) && b.Bounds.Height>=44 && b.Bounds.Width>=44))
+                            layoutErrors.Add($"{page} {cell.GetType().Name} command: "+string.Join(" | ",commands.Select(Describe)));
+                        if(cell is BookTopCell && !children.OfType<UILabel>().Any(l=>Labeled(l) && l.AccessibilityTraits.HasFlag(UIAccessibilityTrait.Header)))
+                            layoutErrors.Add(page+" missing book heading");
+                    } else if(cell is CoverGridCell grid) {
+                        if(grid.Tiles.Length==0 || !grid.Tiles.All(t=>Labeled(t) && t.Bounds.Width>=44))
+                            layoutErrors.Add(page+" invalid cover tile");
+                    } else if(!Labeled(cell)) layoutErrors.Add(page+" missing label: "+Describe(cell));
                     if(cell.Bounds.Height<44 || cell.Bounds.Width>table.Bounds.Width+1)
-                        throw new Exception(page+" invalid target "+cell.Bounds);
+                        layoutErrors.Add(page+" invalid target: "+Describe(cell));
                 }
                 report.Add($"{page} screen={window.Bounds} safeArea={table.AdjustedContentInset} font={UI.BodyFont.PointSize} visible={visible.Length}");
                 Capture(page);
@@ -307,8 +316,10 @@ static class Preview
                 throw new Exception("Coordinated import with menu failed: "+shelf.ImportResult);
             await current.DismissViewControllerAsync(false);
             report.Add("Coordinated TXT read with active reader menu OK");
+            // A cell issue must fail the suite without discarding the other pages' evidence.
+            if(layoutErrors.Count!=0) throw new Exception("Layout checks failed");
             Report("done",string.Join("\n",report));
-        } catch(Exception ex) { Report("error",ex.ToString()); }
+        } catch(Exception ex) { Report("error",string.Join("\n",layoutErrors.Append(ex.ToString()))); }
     }
 }
 

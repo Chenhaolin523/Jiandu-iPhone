@@ -263,7 +263,12 @@ sealed class BookTopCell : UITableViewCell
         author=UI.Label(UIFont.PreferredBody,UI.DetailColor,align:UITextAlignment.Center),
         status=UI.Label(UIFont.PreferredSubheadline,UI.DetailColor,align:UITextAlignment.Center);
     readonly UIProgressView bar=Look.Bar();
-    public BookTopCell(string reuse) : base(UITableViewCellStyle.Default,reuse) { Look.Bare(this);IsAccessibilityElement=false; }
+    public BookTopCell(string reuse) : base(UITableViewCellStyle.Default,reuse)
+    {
+        Look.Bare(this);
+        IsAccessibilityElement=false;
+        ContentView.IsAccessibilityElement=false;
+    }
     public void Show(BookTop top,string identifier)
     {
         cover.Image=BookArt.Cover(top.Key,top.Title,top.Cover,150,150*Look.CoverRatio,top.Author);
@@ -278,15 +283,19 @@ sealed class BookTopCell : UITableViewCell
         author.Hidden=string.IsNullOrWhiteSpace(top.Author);
         status.Text=top.Status;
         status.IsAccessibilityElement=true;
+        status.AccessibilityLabel=top.Status;
+        status.AccessibilityIdentifier=identifier+".status";
         bar.Hidden=top.Share==null;
         bar.Progress=top.Share??0;
         var stack=Look.Stack(UILayoutConstraintAxis.Vertical,6,UIStackViewAlignment.Center,cover,title,author,bar,status);
+        stack.IsAccessibilityElement=false;
         stack.SetCustomSpacing(20,cover);
         stack.SetCustomSpacing(14,author);
         stack.SetCustomSpacing(8,bar);
         UIView last=status;
         foreach(var (name,symbol,primary,run) in top.Buttons) {
             var button=UI.Pill(name,symbol,primary,run);
+            button.AccessibilityIdentifier=identifier+(primary?".primary":".secondary");
             stack.AddArrangedSubview(button);
             stack.SetCustomSpacing(last==status?18:10,last);
             last=button;

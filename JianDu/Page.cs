@@ -55,10 +55,14 @@ static class UI
         look.CornerStyle=UIButtonConfigurationCornerStyle.Capsule;
         look.ContentInsets=new NSDirectionalEdgeInsets(12,20,12,20);
         look.ImagePadding=8;
-        if(symbol!=null) look.Image=UIImage.GetSystemImage(symbol);
+        // Keep the full command visible on small screens at accessibility text sizes.
+        look.TitleLineBreakMode=UILineBreakMode.WordWrap;
+        if(symbol!=null && !Large) look.Image=UIImage.GetSystemImage(symbol);
         if(primary) look.BaseBackgroundColor=Accent;
         look.BaseForegroundColor=primary?UIColor.SystemBackground:UIColor.Label;
         button.Configuration=look;
+        button.IsAccessibilityElement=true;
+        button.AccessibilityTraits|=UIAccessibilityTrait.Button;
         button.AccessibilityLabel=title;
     }
     // The controller that can present something right now.
