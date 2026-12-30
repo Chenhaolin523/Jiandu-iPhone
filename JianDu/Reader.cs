@@ -149,6 +149,15 @@ partial class Reader : UITableViewController
         UI.Layout(TableView);
         TableView.AccessibilityIdentifier="reader.paragraphs";
         Arrange();
+        TableView.RowHeight=UITableView.AutomaticDimension;
+        TableView.PagingEnabled=false;
+        UpdatePage();
+        SyncChapterButtons();
+        if(Screens.Option("bookmarkRotor",2)==1) EnableBookmarkRotor();
+    }
+    // Opt in so ordinary reading does not introduce a custom rotor prompt.
+    void EnableBookmarkRotor()
+    {
         bookmarkRotor??=new UIAccessibilityCustomRotor("本章书签",predicate=>{
             int origin=row,c=chapter;
             if(predicate.CurrentItem?.TargetElement is UITableViewCell cell && TableView.IndexPathForCell(cell) is {} at) {origin=at.Row;c=at.Section;}
@@ -163,10 +172,6 @@ partial class Reader : UITableViewController
             return TableView.CellAt(path) is {} target ? new UIAccessibilityCustomRotorItemResult(target,null) : null;
         });
         TableView.SetAccessibilityCustomRotors([bookmarkRotor]);
-        TableView.RowHeight=UITableView.AutomaticDimension;
-        TableView.PagingEnabled=false;
-        UpdatePage();
-        SyncChapterButtons();
     }
     void UpdatePage()
     {
@@ -249,6 +254,10 @@ partial class Reader : UITableViewController
         commitReadingPosition=false;
         State.MagicTap=null;
         DetachAudio();
+        if(bookmarkRotor!=null) {
+            TableView.SetAccessibilityCustomRotors([]);
+            bookmarkRotor=null;
+        }
         CancelPendingFocus();
         CancelChapterAnnounce();
         loading?.Cancel();

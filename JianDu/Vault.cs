@@ -6,7 +6,7 @@ using Security;
 static class Vault
 {
     const string Service="ReadBox.WebDAV";
-    public static string Slot(string folder,string account)=>account+"@"+folder.TrimEnd('/');
+    public static string Slot(string folder,string account)=>$"{account.Length}:{account}{folder.TrimEnd('/')}";
     static SecRecord Record(string slot)=>new(SecKind.GenericPassword) {Service=Service,Account=slot};
     public static string? Read(string slot)
     {
@@ -16,15 +16,15 @@ static class Vault
     }
     public static bool Save(string slot,string secret)
     {
-        Remove(slot);
+        if(!Remove(slot)) return false;
         using var item=Record(slot);
         item.ValueData=NSData.FromArray(Encoding.UTF8.GetBytes(secret));
         item.Accessible=SecAccessible.WhenUnlockedThisDeviceOnly;
         return SecKeyChain.Add(item)==SecStatusCode.Success;
     }
-    public static void Remove(string slot)
+    public static bool Remove(string slot)
     {
         using var query=Record(slot);
-        SecKeyChain.Remove(query);
+        return SecKeyChain.Remove(query) is SecStatusCode.Success or SecStatusCode.ItemNotFound;
     }
 }

@@ -398,8 +398,8 @@ sealed class OnlineSearchPage : UITableViewController, IUISearchBarDelegate
         string bookId=Book.Key(hit.Link);
         bool inShelf=shelfIds.Contains(bookId);
         string author=string.IsNullOrWhiteSpace(hit.Author)?"作者未知":hit.Author;
-        string intro=string.IsNullOrWhiteSpace(hit.Intro)?"":"\n"+Screens.TrimIntro(hit.Intro);
-        return new(hit.Name,$"{(inShelf?"已在书架 · ":"")}{author} · {hit.Source.Name}{intro}",()=>OpenOnlineDetail(hit)) {
+        string intro=string.IsNullOrWhiteSpace(hit.Intro)?"无":Screens.TrimIntro(hit.Intro);
+        return new(hit.Name,$"{(inShelf?"已在书架 · ":"")}{author} · {hit.Source.Name}\n简介：{intro}",()=>OpenOnlineDetail(hit)) {
             CoverKey="online:"+hit.Name,
             Options=[
                 new("查看详情",()=>OpenOnlineDetail(hit),Symbol:"info.circle"),

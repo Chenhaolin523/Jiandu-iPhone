@@ -122,7 +122,8 @@ public sealed class Library : IDisposable
             SaveCore(ready);
             if(prior.Modified!=0) {
                 var pos=Locate(prior.Chapter,prior.Row);
-                Move(book.Id,pos.C,pos.R);
+                // Rebuilding the index is not a new reading event. Preserve the clock used by WebDAV.
+                Set(book.Id,new Position(pos.C,pos.R,prior.Modified));
             }
             Run("DELETE FROM marks WHERE id=@p0",book.Id);
             foreach(var m in marks) {

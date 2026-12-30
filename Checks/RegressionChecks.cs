@@ -604,10 +604,13 @@ static class RegressionChecks
         // The same file, imported again after its paragraphs were rebuilt.
         using var db=new Library(":memory:");
         db.Save(new Book("same","旧","",[new("正文",["甲甲甲甲。","他把信封翻过来，背面","画了一张海图。","乙乙乙乙。"])]));
-        db.Move("same",0,2);
+        db.Apply(new Snapshot(1,[new Progress("same",new Position(0,2,100),[])]));
         db.Add("same",new(0,3,"乙"));
         db.ImportLocal(new Book("same","新","",[new("正文",["甲甲甲甲。","他把信封翻过来，背面画了一张海图。","乙乙乙乙。"])]));
         check(db.ShelfPosition("same") is {Chapter:0,Row:1} && db.Marks("same").Single().Row==2,"段落合并后进度和书签落在包含原文的段落");
+        var remote=new Snapshot(1,[new Progress("same",new Position(0,2,200),[])]);
+        check(db.ShelfPosition("same")?.Modified==100 && Dav.Merge(db.Export(),remote).Books.Single().At==remote.Books.Single().At,
+            "重导只校准位置，不能用导入时间覆盖另一设备较新的阅读进度");
     }
     static void ShelfOrder(Action<bool,string> check)
     {

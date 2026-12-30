@@ -77,7 +77,7 @@ sealed class AudioPlayer
     {
         CancelSleep();
         sleepMinutes=minutes;
-        if(speaking) StartSleep();
+        if(IsPlaying) StartSleep();
     }
     void StartSleep()
     {
@@ -85,7 +85,10 @@ sealed class AudioPlayer
         deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+sleepMinutes*60_000L;
         sleep=NSTimer.CreateScheduledTimer(TimeSpan.FromMinutes(sleepMinutes),_=>{
             // Nothing to stop while paused. The next tap on Play should simply play.
-            if(paused) CancelSleep(); else Expired();
+            if(paused) {
+                resumeAfterCall=false;
+                CancelSleep();
+            } else EndSleep();
         });
     }
     void CancelSleep()
@@ -219,6 +222,11 @@ sealed class AudioPlayer
             UpdateNowPlaying();
             NotifyState();
         } else {
+            // A suspended app may receive the end of an interruption before the pending timer fires.
+            if(SleepElapsed) {
+                resumeAfterCall=false;
+                CancelSleep();
+            }
             bool restart=resumeAfterCall && mayResume;
             resumeAfterCall=false;
             if(restart) {
@@ -362,20 +370,27 @@ sealed class AudioPlayer
         UpdateNowPlaying();
         NotifyState();
     }
+    bool SleepElapsed=>deadline!=0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline;
+    void EndSleep()
+    {
+        Stop();
+        UI.Report("定时已结束");
+    }
     bool Expired()
     {
-        // The timer can fire a moment before the wall clock reaches the deadline.
-        if(deadline==0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<deadline-1000) return false;
-        Stop();UI.Report("定时已结束");return true;
+        if(!SleepElapsed) return false;
+        EndSleep();
+        return true;
     }
     public void Resume()
     {
         if(!paused || interrupted || !speaking || CurrentBook==null) return;
         // The countdown ran out during the pause. Playing again is a new decision, so it starts without one.
-        if(deadline!=0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline) CancelSleep();
+        if(SleepElapsed) CancelSleep();
         if(!Activate()) return;
         CancelIdleRelease();
         paused=false;
+        StartSleep();
         listenStarted=Environment.TickCount64;
         Persist(db=>db.RecordHistory(CurrentBook,Chapter,Row));
         UpdateNowPlaying();

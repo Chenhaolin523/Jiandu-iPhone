@@ -310,6 +310,11 @@ partial class Reader
         player.ApplySpeechSettings();
         await Task.Delay(700);
         if(player.SessionId==session) throw new Exception("New speech settings did not reach the queue");
+        Pause();
+        player.SetSleep(10);
+        if(!player.SleepLabel.Contains("开始朗读后计时")) throw new Exception("A new timer ran while paused");
+        Resume();
+        if(!player.SleepLabel.StartsWith("还剩")) throw new Exception("Pending timer did not start on resume");
         Stop();
         if(player.SleepMinutes!=0) throw new Exception("Countdown survived the end of the session");
         if(spoken!=null) UpdateSpoken();

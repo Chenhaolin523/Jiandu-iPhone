@@ -80,21 +80,27 @@ static class Screens
     // Shared by the file picker and by documents opened from other apps. It keeps going when the page changes.
     internal static void ImportMany(Page shelf,NSUrl[] urls,Action<string,string> finished)=>
         shelf.Work(urls.Length==1?"正在导入书籍":$"正在导入 {urls.Length} 本书",async ct=>{
-            var imported=new List<Book>();
+            // Do not retain the full text of every successfully imported book until the batch ends.
+            int imported=0;
+            string single="";
             var failures=new List<string>();
-            foreach(var url in urls) {
-                ct.ThrowIfCancellationRequested();
-                try {
-                    imported.Add(await ImportDocument(url,ct));
-                } catch(Exception ex) when(ex is not OperationCanceledException) {
-                    failures.Add($"{url.LastPathComponent}，{ex.Message}");
+            try {
+                foreach(var url in urls) {
+                    ct.ThrowIfCancellationRequested();
+                    try {
+                        var book=await ImportDocument(url,ct);
+                        if(++imported==1) single=$"已导入《{book.Title}》，共 {book.Chapters.Length} 章";
+                    } catch(Exception ex) when(ex is not OperationCanceledException) {
+                        failures.Add($"{url.LastPathComponent}，{ex.Message}");
+                    }
                 }
+            } finally {
+                // Cancelling a batch leaves the books already committed to SQLite on the shelf.
+                if(imported>0 && shelf.IsViewLoaded) shelf.Refresh();
             }
-            if(imported.Count>0) UI.SuccessHaptic();
-            if(shelf.IsViewLoaded) shelf.Refresh();
-            string summary=imported.Count==1 && failures.Count==0
-                ? $"已导入《{imported[0].Title}》，共 {imported[0].Chapters.Length} 章"
-                : $"已导入 {imported.Count} 本书"+(failures.Count==0?"":$"，{failures.Count} 本失败");
+            if(imported>0) UI.SuccessHaptic();
+            string summary=imported==1 && failures.Count==0 ? single
+                : $"已导入 {imported} 本书"+(failures.Count==0?"":$"，{failures.Count} 本失败");
             finished(summary,string.Join("\n",failures));
         },timeoutSeconds:Math.Max(90,urls.Length*60),keepRunning:true);
     static void OpenDetail(Page page,string id)=>page.Work("正在读取目录",async ct=>{
@@ -467,6 +473,7 @@ static class Screens
         MenuChoice("行距","lineSpacing",LineSpacings);
         MenuChoice("阅读背景","paper",["跟随系统","浅色","深色","暖色纸张"]);
         MenuChoice("阅读方式","mode",["连续滚动","按屏滚动，保留上下文"]);
+        MenuChoice("旁白本章书签转子","bookmarkRotor",["关闭","开启"]);
         p.Header("听书");
         p.Add("朗读速度",()=>p.Push(new Page("朗读速度",q=>{
             for(int v=5;v<=100;v+=5) {
@@ -534,37 +541,46 @@ static class Screens
         p.Add("用户名",()=>p.Input("用户名","输入 WebDAV 用户名",account,v=>{Prefs.SetString(v,"account");p.Refresh();}),account);
         string slot=Vault.Slot(folder,account);
         bool remember=Prefs.BoolForKey("davRemember");
-        void Merge(string secret)=>p.Work("正在合并进度",async ct=>{
+        void Merge(string secret,bool stored=false)=>p.Work("正在合并进度",async ct=>{
             var dav=new Dav(Http);
             Snapshot merged;
             try {
                 merged=await dav.Sync(Db.Export(),folder,account,secret,ct);
             } catch(HttpRequestException ex) when(ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) {
-                Vault.Remove(slot);
+                if(stored && !Vault.Remove(slot))
+                    throw new InvalidDataException("服务器拒绝了登录，且未能删除已保存的密码。请解锁设备后重试。");
+                p.Refresh();
                 throw new InvalidDataException("服务器拒绝了用户名或密码，请重新输入。");
             }
             ct.ThrowIfCancellationRequested();
             Db.Apply(merged);
-            if(remember && !Vault.Save(slot,secret)) UI.Report("未能把密码存入钥匙串，下次仍需输入");
-            if(dav.DownloadOnly) p.Notice("仅合并到本机","服务器没有提供强 ETag。为防止覆盖其他设备的进度，本次未上传。");
-            else p.Notice("同步完成","已合并相同书籍的进度和书签。");
+            string note="";
+            if(remember && !stored) {
+                if(Vault.Save(slot,secret)) p.Refresh();
+                else note="\n未能把密码存入钥匙串，下次仍需输入。";
+            }
+            if(dav.DownloadOnly) p.Notice("仅合并到本机","服务器没有提供强 ETag。为防止覆盖其他设备的进度，本次未上传。"+note);
+            else p.Notice("同步完成","已合并相同书籍的进度和书签。"+note);
         });
         void AskPassword()=>p.Input("应用专用密码",remember?"同步成功后存入本机钥匙串。":"只用于本次同步，不保存密码。","",secret=>{
             if(secret!="") Merge(secret);
         },true);
         p.Add("合并进度与书签",()=> {
             if (folder==""||account=="") {p.Notice("请先设置服务器目录和用户名");return;}
-            if(remember && Vault.Read(slot) is {} known) Merge(known);
+            if(remember && Vault.Read(slot) is {} known) Merge(known,stored:true);
             else AskPassword();
         });
         p.Add("记住密码",()=>{
+            if(remember && !Vault.Remove(slot)) {
+                p.Notice("未能删除已保存的密码","请解锁设备后重试。「记住密码」仍然开启。");
+                return;
+            }
             Prefs.SetBool(!remember,"davRemember");
-            if(remember) Vault.Remove(slot);
             p.Refresh();
             UI.Say(remember?"已关闭":"已开启");
         },remember?"已开启，密码保存在本机钥匙串":"已关闭，每次同步时输入",selected:remember);
         if(remember && Vault.Read(slot)!=null) p.Add("删除已保存的密码",()=>{
-            Vault.Remove(slot);
+            if(!Vault.Remove(slot)) { p.Notice("未能删除已保存的密码","请解锁设备后重试。");return; }
             p.Refresh();
             UI.Report("已删除保存的密码");
         },destructive:true);
