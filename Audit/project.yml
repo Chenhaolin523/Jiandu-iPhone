@@ -1,0 +1,21 @@
+# Generates a small UI test bundle with XcodeGen. It drives the .NET app that is already installed in the simulator.
+name: Audit
+options:
+  bundleIdPrefix: com.chenhaolin.ReadingBox.audit
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  AuditTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AuditTests.swift]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      CODE_SIGNING_ALLOWED: NO
+schemes:
+  Audit:
+    build:
+      targets:
+        AuditTests: [test]
+    test:
+      targets: [AuditTests]

@@ -1,0 +1,56 @@
+name: Accessibility audit
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      XCODE_VERSION: '26.6'
+      SDK_VERSION: '10.0.401'
+      WORKLOAD_VERSION: '10.0.401'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ env.SDK_VERSION }}
+      - name: Build the simulator app
+        run: |
+          set -euo pipefail
+          sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          printf '{"sdk":{"version":"%s","rollForward":"disable"}}\n' "$SDK_VERSION" > global.json
+          dotnet workload install ios --version "$WORKLOAD_VERSION"
+          dotnet build JianDu/JianDu.csproj -f net10.0-ios -r iossimulator-arm64 -c Release
+      - name: Install the app in a disposable simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          phones = [d["udid"] for runtime, devices in sorted(json.load(sys.stdin)["devices"].items(), reverse=True)
+                    if "iOS" in runtime for d in devices if d["name"].startswith("iPhone")]
+          print(phones[0])')
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          app=$(find JianDu/bin/Release/net10.0-ios/iossimulator-arm64 -maxdepth 1 -name '*.app' -print -quit)
+          xcrun simctl install "$udid" "$app"
+      - name: Run Apple's accessibility audit
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          cd Audit
+          xcodegen generate
+          xcodebuild test -project Audit.xcodeproj -scheme Audit -destination "id=$UDID" -resultBundlePath audit.xcresult
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: accessibility-audit
+          path: Audit/audit.xcresult
+          retention-days: 3
+          if-no-files-found: ignore

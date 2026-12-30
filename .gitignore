@@ -7,3 +7,5 @@
 *.mobileprovision
 *.ipa
 *.xcarchive
+Audit/*.xcodeproj
+Audit/*.xcresult

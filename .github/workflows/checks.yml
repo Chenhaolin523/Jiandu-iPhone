@@ -1,0 +1,27 @@
+name: Core checks
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Provide the system SQLite library
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Run import, storage, source and sync checks
+        run: dotnet run --project Checks/Checks.csproj
